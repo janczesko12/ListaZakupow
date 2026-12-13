@@ -203,7 +203,12 @@ fun BlixGazetkiScreen(
 
     BackHandler(enabled = selectedFlyer != null) {
         val view = webView
-        if (view?.canGoBack() == true) view.goBack() else selectedFlyer = null
+        if (view?.canGoBack() == true) {
+            view.goBack()
+        } else {
+            webView = null
+            selectedFlyer = null
+        }
     }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -309,14 +314,21 @@ fun BlixGazetkiScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = {
-                        if (webView?.canGoBack() == true) webView?.goBack() else selectedFlyer = null
+                        if (webView?.canGoBack() == true) webView?.goBack() else {
+                            webView = null
+                            selectedFlyer = null
+                        }
                     }) { Text("←", style = MaterialTheme.typography.headlineSmall) }
                     Column(Modifier.weight(1f)) {
                         Text(selectedFlyer!!.shopName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         Text(selectedFlyer!!.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TextButton(onClick = { showAddDialog = true }) { Text("＋ Produkt") }
-                    IconButton(onClick = { selectedFlyer = null }) { Text("✕", style = MaterialTheme.typography.titleLarge) }
+                    IconButton(onClick = {
+                        webView?.stopLoading()
+                        webView = null
+                        selectedFlyer = null
+                    }) { Text("✕", style = MaterialTheme.typography.titleLarge) }
                 }
                 HorizontalDivider()
                 BlixWebViewer(
@@ -398,6 +410,7 @@ private fun BlixWebViewer(
                         }
                     }
                 }
+                tag = url
                 onWebViewCreated(this)
                 loadUrl(url)
             }
