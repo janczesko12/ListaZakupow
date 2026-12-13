@@ -24,8 +24,17 @@ android {
                 ?.toIntOrNull()
                 ?: 30
 
-        versionCode = githubRunNumber
-        versionName = "v$githubRunNumber"
+        // Rezerwujemy zakres powyżej wcześniejszych lokalnych/publicznych kompilacji,
+        // aby APK testowe można było instalować jako aktualizację.
+        versionCode = 1000 + githubRunNumber
+
+        val buildChannel = System.getenv("APP_BUILD_CHANNEL") ?: "local"
+        versionName =
+            if (buildChannel == "test") {
+                "TEST-$githubRunNumber"
+            } else {
+                "v$githubRunNumber"
+            }
 
         testInstrumentationRunner =
             "androidx.test.runner.AndroidJUnitRunner"
