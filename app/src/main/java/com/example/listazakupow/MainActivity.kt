@@ -310,6 +310,7 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
     var przeciaganieSklepu by remember { mutableStateOf(false) }
     var pokazWyborListy by remember { mutableStateOf(false) }
     var nowyProduktDlaDialogu by remember { mutableStateOf("") }
+    var podgladGazetki by remember { mutableStateOf(false) }
 
     DisposableEffect(zalogowany) {
         val u = auth.currentUser
@@ -770,6 +771,14 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                         { auth.signOut(); zalogowany = false; prefs.edit { clear() } },
                         onSortChanged = { trybSortowania = it }
                     )
+                    3 -> BlixGazetkiScreen(
+                        imie = imie,
+                        sklepyListy = sklepy,
+                        onViewerVisibilityChanged = { podgladGazetki = it },
+                        onAddProduct = { nazwa, kategoria ->
+                            dodajProduktDoListy(ctx, nazwa, imie, kategoria)
+                        }
+                    )
                 }
             }        }
 
@@ -855,7 +864,7 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
         )
         if (pokazDialogSortowania) ChoiceDialog("Sortowanie", listOf("reczna" to "Ręczna", "az" to "A-Z", "za" to "Z-A", "dokupienia" to "Do kupienia", "kupione" to "Kupione"), trybSortowania, { trybSortowania = it; pokazDialogSortowania = false }, { pokazDialogSortowania = false })
 
-        Card(
+        if (!podgladGazetki) Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
@@ -865,6 +874,7 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
             Row(modifier = Modifier.fillMaxWidth().padding(8.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                 DolnaNawigacjaItem("🛒", "Lista", wybranaZakladka == 0) { wybranaZakladka = 0 }
                 DolnaNawigacjaItem("🏪", "Sklepy", wybranaZakladka == 1) { wybranaZakladka = 1 }
+                DolnaNawigacjaItem("📰", "Gazetki", wybranaZakladka == 3) { wybranaZakladka = 3 }
                 DolnaNawigacjaItem("⚙️", "Ustawienia", wybranaZakladka == 2) { wybranaZakladka = 2 }
             }
         }
