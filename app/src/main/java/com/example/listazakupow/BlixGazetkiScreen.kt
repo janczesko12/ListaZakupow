@@ -94,7 +94,8 @@ private object BlixRssRepository {
                 throw IllegalStateException("Serwer Blix zwrócił HTTP ${connection.responseCode}")
             }
             val parser = XmlPullParserFactory.newInstance().newPullParser()
-            connection.inputStream.use { parser.setInput(it, null) }
+            val xml = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            parser.setInput(java.io.StringReader(xml))
 
             val result = mutableListOf<RssEntry>()
             var event = parser.eventType
