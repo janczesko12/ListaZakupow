@@ -14,6 +14,8 @@ jobs:
   build:
     name: Build signed APK
     runs-on: ubuntu-latest
+    env:
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
 
     steps:
       - name: Checkout
@@ -57,25 +59,43 @@ jobs:
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$APKSIGNER" verify --verbose "$APK_PATH"
 
-      - name: Upload APK artifact
+      # APK PUBLIC pozostaje dostępne jako zwykłe wydanie GitHub.
+      # APK TEST nie jest publikowane na publicznym GitHubie.
+      - name: Upload PUBLIC APK artifact
+        if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v5
         with:
-          name: ListaZakupow-${{ github.ref == 'refs/heads/main' && 'PUBLIC' || 'TEST' }}-${{ github.run_number }}
+          name: ListaZakupow-PUBLIC-${{ github.run_number }}
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish TEST pre-release
-        if: github.ref != 'refs/heads/main'
-        uses: softprops/action-gh-release@v3
+      - name: Authenticate for private TEST delivery
+        id: google-auth
+        if: ${{ github.ref != 'refs/heads/main' && env.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
+        uses: google-github-actions/auth@v3
         with:
-          tag_name: test-v${{ github.run_number }}
-          name: ListaZakupow TEST v${{ github.run_number }}
-          target_commitish: ${{ github.sha }}
-          prerelease: true
-          make_latest: false
-          files: app/build/outputs/apk/release/*.apk
-          generate_release_notes: true
+          credentials_json: ${{ env.FIREBASE_SERVICE_ACCOUNT_JSON }}
+
+      - name: Set up Google Cloud SDK
+        if: ${{ steps.google-auth.outcome == 'success' }}
+        uses: google-github-actions/setup-gcloud@v3
+        with:
+          project_id: listazakupow-3c325
+
+      - name: Upload private TEST APK to Firebase Storage
+        if: ${{ steps.google-auth.outcome == 'success' }}
+        run: |
+          APK_PATH="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$APK_PATH"
+          VERSION_CODE="$((1000 + GITHUB_RUN_NUMBER))"
+          printf '{"versionCode":%s,"versionName":"TEST-%s"}\\n' "$VERSION_CODE" "$GITHUB_RUN_NUMBER" > beta-release.json
+          gcloud storage cp --cache-control=no-store "$APK_PATH" "gs://listazakupow-3c325.firebasestorage.app/beta/releases/latest.apk"
+          gcloud storage cp --cache-control=no-store beta-release.json "gs://listazakupow-3c325.firebasestorage.app/beta/releases/latest.json"
+
+      - name: Warn when private TEST delivery is not configured
+        if: ${{ github.ref != 'refs/heads/main' && env.FIREBASE_SERVICE_ACCOUNT_JSON == '' }}
+        run: echo "::warning::TEST APK was built but not delivered. Add the FIREBASE_SERVICE_ACCOUNT_JSON repository secret to enable private Firebase delivery."
 
       - name: Publish PUBLIC release
         if: github.ref == 'refs/heads/main'
