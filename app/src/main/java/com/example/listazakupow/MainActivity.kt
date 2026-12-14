@@ -963,6 +963,32 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
             }
         }
     }
+
+    if (betaBuild && betaAccess == true) {
+        betaUpdate?.let { release ->
+            AlertDialog(
+                onDismissRequest = { betaUpdate = null },
+                title = { Text("Aktualizacja TEST") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Dostępna jest nowa wersja testowa.")
+                        Text("Obecna: ${BuildConfig.VERSION_NAME}")
+                        Text("Nowa: ${release.versionName}")
+                        Text("Pobieranie jest chronione kontem testera.")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        betaUpdate = null
+                        installBetaRelease(ctx, release)
+                    }) { Text("POBIERZ I ZAINSTALUJ") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { betaUpdate = null }) { Text("PÓŹNIEJ") }
+                }
+            )
+        }
+    }
 }
 
 @Composable
@@ -1439,31 +1465,7 @@ fun UstawieniaScreen(currentEmail: String, onEmailChanged: (String) -> Unit, onT
         }
     }
 
-    if (betaBuild && betaAccess == true) {
-        betaUpdate?.let { release ->
-            AlertDialog(
-                onDismissRequest = { betaUpdate = null },
-                title = { Text("Aktualizacja TEST") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Dostępna jest nowa wersja testowa.")
-                        Text("Obecna: ${BuildConfig.VERSION_NAME}")
-                        Text("Nowa: ${release.versionName}")
-                        Text("Pobieranie jest chronione kontem testera.")
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        betaUpdate = null
-                        installBetaRelease(ctx, release)
-                    }) { Text("POBIERZ I ZAINSTALUJ") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { betaUpdate = null }) { Text("PÓŹNIEJ") }
-                }
-            )
-        }
-    }
+
 }
 
 @Composable
