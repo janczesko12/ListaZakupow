@@ -103,6 +103,8 @@ dependencies {
         libs.firebase.firestore
     )
 
+    implementation("com.google.firebase:firebase-storage")
+
     // Coil
     implementation(
         libs.coil.compose
