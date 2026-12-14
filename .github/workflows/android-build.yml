@@ -10,6 +10,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build signed APK
@@ -89,7 +93,7 @@ jobs:
           APK_PATH="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
           test -n "$APK_PATH"
           VERSION_CODE="$((1000 + GITHUB_RUN_NUMBER))"
-          printf '{"versionCode":%s,"versionName":"TEST-%s"}\\n' "$VERSION_CODE" "$GITHUB_RUN_NUMBER" > beta-release.json
+          printf '{"versionCode":%s,"versionName":"TEST-%s"}\n' "$VERSION_CODE" "$GITHUB_RUN_NUMBER" > beta-release.json
           gcloud storage cp --cache-control=no-store "$APK_PATH" "gs://listazakupow-3c325.firebasestorage.app/beta/releases/latest.apk"
           gcloud storage cp --cache-control=no-store beta-release.json "gs://listazakupow-3c325.firebasestorage.app/beta/releases/latest.json"
 
