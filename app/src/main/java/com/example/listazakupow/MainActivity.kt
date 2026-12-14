@@ -1282,6 +1282,8 @@ fun UstawieniaScreen(currentEmail: String, onEmailChanged: (String) -> Unit, onT
     var komunikatEmail by remember { mutableStateOf<String?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<GitHubRelease?>(null) }
+    var checkingBetaUpdate by remember { mutableStateOf(false) }
+    var betaUpdateMessage by remember { mutableStateOf("Prywatny kanał aktualizacji") }
     val db = FirebaseFirestore.getInstance()
 
     fun saveBoolean(k: String, v: Boolean) = prefs.edit { putBoolean(k, v) }
@@ -1314,6 +1316,33 @@ fun UstawieniaScreen(currentEmail: String, onEmailChanged: (String) -> Unit, onT
         SettingsCard {
             SettingsSwitchRow("Aktualizacje", "Nowe wersje", notifUpdates) { notifUpdates = it; saveBoolean(KEY_NOTIF_UPDATES, it) }
             HorizontalDivider(); SettingsSwitchRow("Aktywność", "Zmiany na liście", notifChanges) { notifChanges = it; saveBoolean(KEY_NOTIF_CHANGES, it) }
+        }
+        if (isBetaBuild()) {
+            SettingsSectionTitle("🧪 Kanał TEST")
+            SettingsCard {
+                SettingsRow(
+                    "Pobierz aktualizację TEST",
+                    if (checkingBetaUpdate) "Sprawdzanie najnowszej wersji..." else betaUpdateMessage,
+                    if (checkingBetaUpdate) "…" else "⬇",
+                    enabled = !checkingBetaUpdate,
+                    onClick = {
+                        if (!checkingBetaUpdate) {
+                            checkingBetaUpdate = true
+                            betaUpdateMessage = "Łączenie z prywatnym kanałem..."
+                            checkBetaLatestRelease { release ->
+                                checkingBetaUpdate = false
+                                if (release != null) {
+                                    betaUpdateMessage = "Pobieranie " + release.versionName + "..."
+                                    installBetaRelease(context, release)
+                                } else {
+                                    betaUpdateMessage = "Brak nowszej wersji TEST lub brak dostępu."
+                                    Toast.makeText(context, betaUpdateMessage, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                )
+            }
         }
         SettingsSectionTitle("📱 Dodatkowe")
         SettingsCard {
