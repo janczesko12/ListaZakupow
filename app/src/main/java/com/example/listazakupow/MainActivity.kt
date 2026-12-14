@@ -230,10 +230,13 @@ class MainActivity : ComponentActivity() {
             var upd by remember { mutableStateOf<GitHubRelease?>(null) }
             val ctx = LocalContext.current
             LaunchedEffect(Unit) {
-                val last = ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_UPDATE_CHECK, 0L)
-                if (System.currentTimeMillis() - last >= UPDATE_CHECK_INTERVAL) {
-                    ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).edit { putLong(KEY_LAST_UPDATE_CHECK, System.currentTimeMillis()) }
-                    checkGitHubLatestRelease { r -> if (r != null && isReleaseNewer(r)) { upd = r; NotificationHelper.showUpdateNotification(ctx, r.versionName) } }
+                // TEST korzysta z prywatnego kanału Firebase; GitHub latest jest tylko dla PUBLIC.
+                if (!isBetaBuild()) {
+                    val last = ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_UPDATE_CHECK, 0L)
+                    if (System.currentTimeMillis() - last >= UPDATE_CHECK_INTERVAL) {
+                        ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).edit { putLong(KEY_LAST_UPDATE_CHECK, System.currentTimeMillis()) }
+                        checkGitHubLatestRelease { r -> if (r != null && isReleaseNewer(r)) { upd = r; NotificationHelper.showUpdateNotification(ctx, r.versionName) } }
+                    }
                 }
             }
 
@@ -287,6 +290,11 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
 
     var login by remember { mutableStateOf("") }; var pin by remember { mutableStateOf("") }
     var zalogowany by remember { mutableStateOf(auth.currentUser != null) }
+    val betaBuild = remember { isBetaBuild() }
+    var betaAccess by remember { mutableStateOf<Boolean?>(if (betaBuild) null else true) }
+    var betaAccessError by remember { mutableStateOf<String?>(null) }
+    var betaCheckNonce by remember { mutableIntStateOf(0) }
+    var betaUpdate by remember { mutableStateOf<BetaRelease?>(null) }
     var emailKonta by remember { mutableStateOf("") }; var imie by remember { mutableStateOf(prefs.getString("imie", "") ?: "") }
     val currentImie by rememberUpdatedState(imie)
 
@@ -339,6 +347,46 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
             onDispose { reg.remove() }
         } else {
             onDispose {}
+        }
+    }
+
+    // Dostęp do wersji TEST jest sprawdzany po stronie serwera przy każdym logowaniu.
+    // Listener pomija cache, aby cofnięcie uprawnień zaczęło działać także bez restartu.
+    DisposableEffect(betaBuild, zalogowany, auth.currentUser?.uid, betaCheckNonce) {
+        val uid = auth.currentUser?.uid
+        if (betaBuild && zalogowany && uid != null) {
+            betaAccess = null
+            betaAccessError = null
+            val reg = db.collection("betaTesters").document(uid)
+                .addSnapshotListener(MetadataChanges.INCLUDE) { doc, error ->
+                    if (error != null) {
+                        betaAccess = false
+                        betaAccessError = error.localizedMessage ?: "Nie udało się sprawdzić uprawnień."
+                    } else if (doc != null && !doc.metadata.isFromCache) {
+                        betaAccess = doc.getBoolean("active") == true
+                        betaAccessError = null
+                    }
+                }
+            onDispose { reg.remove() }
+        } else {
+            betaAccess = if (betaBuild) null else true
+            betaAccessError = null
+            onDispose {}
+        }
+    }
+
+    // Aktualizacje TEST są sprawdzane dopiero po potwierdzeniu uprawnienia.
+    LaunchedEffect(betaBuild, betaAccess, auth.currentUser?.uid) {
+        val uid = auth.currentUser?.uid
+        if (betaBuild && zalogowany && betaAccess == true && uid != null) {
+            checkBetaLatestRelease { release ->
+                if (auth.currentUser?.uid == uid) {
+                    betaUpdate = release
+                    release?.let { NotificationHelper.showUpdateNotification(ctx, it.versionName) }
+                }
+            }
+        } else {
+            betaUpdate = null
         }
     }
 
@@ -657,6 +705,42 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                         contentPadding = PaddingValues(0.dp),
                         onClick = { isReg = !isReg; err = null }
                     ) { Text(if(isReg) "Masz konto? Zaloguj się" else "Nie masz konta? Zarejestruj się") }
+                }
+            }
+        }
+        return
+    }
+
+    // Wersja TEST nie udostępnia zawartości aplikacji kontom spoza listy beta.
+    if (betaBuild && zalogowany && betaAccess != true) {
+        Box(
+            modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("🔒", style = MaterialTheme.typography.displayMedium)
+                Text(
+                    if (betaAccess == null) "Sprawdzanie dostępu TEST…" else "To konto nie ma dostępu do wersji TEST.",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    betaAccessError ?: "Wersje testowe są dostępne wyłącznie dla kont dodanych przez administratora do listy betaTesters.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (betaAccess == null) {
+                    CircularProgressIndicator()
+                } else {
+                    Button(onClick = { betaCheckNonce++ }) { Text("SPRAWDŹ PONOWNIE") }
+                    OutlinedButton(onClick = {
+                        auth.signOut()
+                        zalogowany = false
+                        prefs.edit { clear() }
+                    }) { Text("WYLOGUJ") }
                 }
             }
         }
@@ -1352,6 +1436,32 @@ fun UstawieniaScreen(currentEmail: String, onEmailChanged: (String) -> Unit, onT
             }
             "error_info" -> AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Błąd") }, text = { Text(komunikatEmail ?: "Wystąpił nieoczekiwany błąd.") }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("OK") } })
             "manage_access" -> ZarzadzajDostepemDialog(FirebaseAuth.getInstance().currentUser?.uid ?: "", { dialog = null })
+        }
+    }
+
+    if (betaBuild && betaAccess == true) {
+        betaUpdate?.let { release ->
+            AlertDialog(
+                onDismissRequest = { betaUpdate = null },
+                title = { Text("Aktualizacja TEST") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Dostępna jest nowa wersja testowa.")
+                        Text("Obecna: ${BuildConfig.VERSION_NAME}")
+                        Text("Nowa: ${release.versionName}")
+                        Text("Pobieranie jest chronione kontem testera.")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        betaUpdate = null
+                        installBetaRelease(ctx, release)
+                    }) { Text("POBIERZ I ZAINSTALUJ") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { betaUpdate = null }) { Text("PÓŹNIEJ") }
+                }
+            )
         }
     }
 }
