@@ -576,7 +576,7 @@ private fun cleanRecognizedProductName(raw: String): String {
         Regex("""\bwyciskark\w*""") to "Wyciskarka obrotowa",
         Regex("""\bsokowirówk\w*|\bsokowirowk\w*""") to "Sokowirówka",
         Regex("""\bblender\s+kielich\w*""") to "Blender kielichowy",
-        Regex("""\bblender\s+ ręczn\w*""") to "Blender ręczny",
+        Regex("""\bblender\s+ręczn\w*""") to "Blender ręczny",
         Regex("""\bblender\w*""") to "Blender",
         Regex("""\brobot\s+kuchenn\w*""") to "Robot kuchenny",
         Regex("""\b(?:mikser|mixer)\s+ręczn\w*|\bmikser\s+reczn\w*""") to "Mikser ręczny",
@@ -1655,14 +1655,16 @@ private fun BlixShopLogo(
         logoUrl = BlixRssRepository.loadShopLogo(slug)
     }
     Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp)),
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer),
         contentAlignment = Alignment.Center
     ) {
         if (!logoUrl.isNullOrBlank()) {
             AsyncImage(
                 model = logoUrl,
                 contentDescription = "Logo " + shopName,
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)),
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)),
                 contentScale = ContentScale.Crop
             )
         } else {
