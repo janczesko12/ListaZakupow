@@ -72,32 +72,116 @@ private data class RssEntry(
 
 private data class BlixFeedData(
     val shops: List<BlixShop>,
-    val flyers: List<BlixFlyer>
+    val flyers: List<BlixFlyer>,
+    val fromCache: Boolean = false
 )
 
 private object BlixRssRepository {
-    suspend fun load(): BlixFeedData = withContext(Dispatchers.IO) {
-        val shops = runCatching { readRss(BLIX_SHOPS_RSS) }
-            .getOrDefault(emptyList())
-            .mapNotNull { entry ->
-                val slug = Regex("/sklep/([^/]+)/?").find(entry.link)?.groupValues?.getOrNull(1)
-                if (slug.isNullOrBlank()) null else BlixShop(entry.title.trim(), slug, entry.link)
+    suspend fun load(context: Context): BlixFeedData = withContext(Dispatchers.IO) {
+        try {
+            val shops = runCatching { readRss(BLIX_SHOPS_RSS) }
+                .getOrDefault(emptyList())
+                .mapNotNull { entry ->
+                    val slug = Regex("/sklep/([^/]+)/?").find(entry.link)?.groupValues?.getOrNull(1)
+                    if (slug.isNullOrBlank()) null else BlixShop(entry.title.trim(), slug, entry.link)
+                }
+                .distinctBy { it.slug }
+
+            val shopNames = shops.associate { it.slug to it.name }
+            val flyers = readRss(BLIX_FLYERS_RSS).mapNotNull { entry ->
+                val dateRange = parseFlyerDateRange(entry.title) ?: return@mapNotNull null
+                if (!dateRange.isCurrentWeek) return@mapNotNull null
+
+                val slug = Regex("/sklep/([^/]+)/gazetka/").find(entry.link)?.groupValues?.getOrNull(1)
+                    ?: return@mapNotNull null
+                val shopName = shopNames[slug] ?: prettyShopName(slug)
+                val title = entry.title.trim().ifBlank { "Gazetka " + shopName }
+                BlixFlyer(title, entry.link, dateRange.label, slug, shopName)
+            }.distinctBy { it.url }
+
+            val fresh = BlixFeedData(shops.ifEmpty { fallbackShops() }, flyers)
+            saveFeedCache(context, fresh)
+            fresh
+        } catch (e: Exception) {
+            loadFeedCache(context)?.let { cached ->
+                if (cached.flyers.isNotEmpty()) return@withContext cached.copy(fromCache = true)
             }
-            .distinctBy { it.slug }
-
-        val shopNames = shops.associate { it.slug to it.name }
-        val flyers = readRss(BLIX_FLYERS_RSS).mapNotNull { entry ->
-            val dateRange = parseFlyerDateRange(entry.title) ?: return@mapNotNull null
-            if (!dateRange.isCurrentWeek) return@mapNotNull null
-
-            val slug = Regex("/sklep/([^/]+)/gazetka/").find(entry.link)?.groupValues?.getOrNull(1)
-                ?: return@mapNotNull null
-            val shopName = shopNames[slug] ?: prettyShopName(slug)
-            val title = entry.title.trim().ifBlank { "Gazetka " + shopName }
-            BlixFlyer(title, entry.link, dateRange.label, slug, shopName)
-        }.distinctBy { it.url }
-        BlixFeedData(shops.ifEmpty { fallbackShops() }, flyers)
+            throw e
+        }
     }
+
+    private const val FEED_CACHE_PREFS = "blix_feed_cache"
+    private const val FEED_CACHE_KEY = "weekly_feed"
+
+    private fun saveFeedCache(context: Context, feed: BlixFeedData) {
+        runCatching {
+            val root = org.json.JSONObject()
+            val shops = org.json.JSONArray()
+            feed.shops.forEach { shop ->
+                shops.put(org.json.JSONObject().apply {
+                    put("name", shop.name)
+                    put("slug", shop.slug)
+                    put("url", shop.url)
+                })
+            }
+            val flyers = org.json.JSONArray()
+            feed.flyers.forEach { flyer ->
+                flyers.put(org.json.JSONObject().apply {
+                    put("title", flyer.title)
+                    put("url", flyer.url)
+                    put("validityLabel", flyer.validityLabel)
+                    put("shopSlug", flyer.shopSlug)
+                    put("shopName", flyer.shopName)
+                })
+            }
+            root.put("savedAt", System.currentTimeMillis())
+            root.put("shops", shops)
+            root.put("flyers", flyers)
+            context.getSharedPreferences(FEED_CACHE_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(FEED_CACHE_KEY, root.toString())
+                .apply()
+        }
+    }
+
+    private fun loadFeedCache(context: Context): BlixFeedData? = runCatching {
+        val raw = context.getSharedPreferences(FEED_CACHE_PREFS, Context.MODE_PRIVATE)
+            .getString(FEED_CACHE_KEY, null) ?: return@runCatching null
+        val root = org.json.JSONObject(raw)
+        val savedAt = root.optLong("savedAt", 0L)
+        val maxAge = 7L * 24L * 60L * 60L * 1000L
+        if (savedAt <= 0L || System.currentTimeMillis() - savedAt > maxAge) return@runCatching null
+
+        val shopsJson = root.optJSONArray("shops") ?: org.json.JSONArray()
+        val shops = buildList {
+            for (i in 0 until shopsJson.length()) {
+                val item = shopsJson.optJSONObject(i) ?: continue
+                add(BlixShop(item.optString("name"), item.optString("slug"), item.optString("url")))
+            }
+        }
+
+        val flyersJson = root.optJSONArray("flyers") ?: org.json.JSONArray()
+        val flyers = buildList {
+            for (i in 0 until flyersJson.length()) {
+                val item = flyersJson.optJSONObject(i) ?: continue
+                val title = item.optString("title")
+                val dateRange = parseFlyerDateRange(title) ?: continue
+                if (!dateRange.isCurrentWeek) continue
+                add(
+                    BlixFlyer(
+                        title = title,
+                        url = item.optString("url"),
+                        validityLabel = dateRange.label,
+                        shopSlug = item.optString("shopSlug"),
+                        shopName = item.optString("shopName")
+                    )
+                )
+            }
+        }
+        if (flyers.isEmpty()) return@runCatching null
+        BlixFeedData(shops.ifEmpty { fallbackShops() }, flyers, fromCache = true)
+    }.getOrNull()
+
 
 
     suspend fun loadFlyerPages(address: String): List<String> = withContext(Dispatchers.IO) {
@@ -162,15 +246,37 @@ private object BlixRssRepository {
     }
 
     private fun readRss(address: String): List<RssEntry> {
+        var lastError: Exception? = null
+        for (attempt in 0..2) {
+            try {
+                return readRssOnce(address)
+            } catch (e: Exception) {
+                lastError = e
+                val retryable = e is java.io.IOException ||
+                    e.message?.contains("HTTP 429", ignoreCase = true) == true ||
+                    e.message?.contains("HTTP 5", ignoreCase = true) == true
+                if (!retryable || attempt == 2) throw e
+                Thread.sleep(700L * (attempt + 1))
+            }
+        }
+        throw lastError ?: IllegalStateException("Nie udało się pobrać RSS Blix.")
+    }
+
+    private fun readRssOnce(address: String): List<RssEntry> {
         val connection = URL(address).openConnection() as HttpURLConnection
-        connection.connectTimeout = 12_000
-        connection.readTimeout = 15_000
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 20_000
         connection.instanceFollowRedirects = true
-        connection.setRequestProperty("User-Agent", "ListaZakupow-Android")
+        connection.setRequestProperty(
+            "User-Agent",
+            "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        )
         connection.setRequestProperty("Accept", "application/rss+xml, application/xml, text/xml, */*")
+        connection.setRequestProperty("Accept-Language", "pl-PL,pl;q=0.9,en-US;q=0.8")
+        connection.setRequestProperty("Cache-Control", "no-cache")
         try {
             if (connection.responseCode !in 200..299) {
-                throw IllegalStateException("Serwer Blix zwrócił HTTP ${connection.responseCode}")
+                throw java.io.IOException("Serwer Blix zwrócił HTTP " + connection.responseCode)
             }
             val parser = XmlPullParserFactory.newInstance().newPullParser()
             val xml = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -212,6 +318,8 @@ private object BlixRssRepository {
             connection.disconnect()
         }
     }
+
+
 
     private fun fallbackShops() = listOf(
         BlixShop("Biedronka", "biedronka", "https://blix.pl/sklep/biedronka/"),
@@ -391,8 +499,12 @@ fun BlixGazetkiScreen(
             loading = true
             error = null
             try {
-                feed = BlixRssRepository.load()
-                if (feed.flyers.isEmpty()) error = "Blix nie zwrócił teraz żadnych gazetek. Spróbuj ponownie później."
+                feed = BlixRssRepository.load(context)
+                error = when {
+                    feed.fromCache -> "Blix jest chwilowo niedostępny. Wyświetlam zapisane gazetki z tego tygodnia."
+                    feed.flyers.isEmpty() -> "Blix nie zwrócił teraz żadnych gazetek. Spróbuj ponownie później."
+                    else -> null
+                }
             } catch (e: Exception) {
                 error = "Nie udało się pobrać gazetek: ${e.message ?: "błąd połączenia"}"
             } finally {
@@ -468,6 +580,13 @@ fun BlixGazetkiScreen(
                     Column(Modifier.weight(1f)) {
                         Text("📰 Gazetki promocyjne", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Text("Gazetki ważne w tym tygodniu • maks. 7 dni", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (feed.fromCache) {
+                            Text(
+                                "Tryb awaryjny: ostatnio zapisane gazetki",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
                     }
                     TextButton(onClick = { refresh() }, enabled = !loading) {
                         Text(if (loading) "Pobieranie…" else "⟳ Odśwież")
