@@ -954,8 +954,10 @@ fun BlixGazetkiScreen(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Spacer(Modifier.weight(1f))
-                    BlixViewModeMenu(pagesPerView) { selectedMode ->
+                    BlixViewModeMenu(
+                        selectedPagesPerView = pagesPerView,
+                        compact = true
+                    ) { selectedMode ->
                         pagesPerView = selectedMode
                         readerPrefs.edit().putInt("pages_per_view", selectedMode).apply()
                     }
