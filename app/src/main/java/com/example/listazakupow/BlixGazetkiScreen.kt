@@ -96,7 +96,9 @@ private object BlixRssRepository {
             }
             val parser = XmlPullParserFactory.newInstance().newPullParser()
             val xml = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            parser.setInput(java.io.StringReader(xml))
+            // Blix sometimes returns RSS with unescaped ampersands (for example in URLs).
+            // Preserve valid XML entities and escape every other ampersand before parsing.
+            parser.setInput(java.io.StringReader(escapeInvalidXmlEntities(xml)))
 
             val result = mutableListOf<RssEntry>()
             var event = parser.eventType
@@ -144,6 +146,9 @@ private object BlixRssRepository {
         BlixShop("Rossmann", "rossmann", "https://blix.pl/sklep/rossmann/")
     )
 }
+
+private fun escapeInvalidXmlEntities(xml: String): String =
+    xml.replace(Regex("""&(?!(amp|lt|gt|apos|quot|#\\d+|#x[0-9A-Fa-f]+);)"""), "&amp;")
 
 private fun prettyShopName(slug: String): String =
     slug.split('-', '_').joinToString(" ") { word ->
