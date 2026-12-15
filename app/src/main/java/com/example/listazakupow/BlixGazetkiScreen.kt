@@ -148,7 +148,7 @@ private object BlixRssRepository {
 }
 
 private fun escapeInvalidXmlEntities(xml: String): String =
-    xml.replace(Regex("""&(?!(amp|lt|gt|apos|quot|#\\d+|#x[0-9A-Fa-f]+);)"""), "&amp;")
+    xml.replace(Regex("""&(?!(amp|lt|gt|apos|quot|#\d+|#x[0-9A-Fa-f]+);)"""), "&amp;")
 
 private fun prettyShopName(slug: String): String =
     slug.split('-', '_').joinToString(" ") { word ->
