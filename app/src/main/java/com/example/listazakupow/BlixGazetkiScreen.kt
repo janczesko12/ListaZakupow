@@ -6,6 +6,12 @@ import android.net.Uri
 import android.graphics.Rect
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -13,6 +19,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -23,6 +32,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -467,6 +478,41 @@ private fun cleanRecognizedProductName(raw: String): String {
     return value.take(80).trim()
 }
 
+
+private fun shopCategory(slug: String, name: String): String {
+    val value = (slug + " " + name).lowercase()
+    val grocery = listOf(
+        "biedronka", "lidl", "kaufland", "aldi", "dino", "netto", "carrefour",
+        "auchan", "zabka", "żabka", "stokrotka", "polo", "polomarket",
+        "intermarche", "leclerc", "delikatesy", "lewian", "spolem", "społem",
+        "topaz", "groszek", "abc", "chata-polska", "makro", "selgros",
+        "frisco", "market", "spożyw", "spozyw"
+    )
+    val drugstore = listOf(
+        "rossmann", "hebe", "natura", "super-pharm", "superpharm",
+        "dm-drogerie", "droger", "doz"
+    )
+    return when {
+        grocery.any { value.contains(it) } -> "grocery"
+        drugstore.any { value.contains(it) } -> "drugstore"
+        else -> "other"
+    }
+}
+
+private fun shopCategoryOrder(slug: String, name: String): Int =
+    when (shopCategory(slug, name)) {
+        "grocery" -> 0
+        "drugstore" -> 1
+        else -> 2
+    }
+
+private fun shopCategoryLabel(category: String): String = when (category) {
+    "grocery" -> "Spożywcze"
+    "drugstore" -> "Drogerie"
+    "other" -> "Pozostałe"
+    else -> "Wszystkie"
+}
+
 private fun prettyShopName(slug: String): String =
     slug.split('-', '_').joinToString(" ") { word ->
         word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
@@ -479,11 +525,24 @@ fun BlixGazetkiScreen(
     onViewerVisibilityChanged: (Boolean) -> Unit,
     onAddProduct: (String, String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val readerPrefs = remember(context) {
+        context.getSharedPreferences("blix_reader_settings", Context.MODE_PRIVATE)
+    }
+
     var feed by remember { mutableStateOf(BlixFeedData(emptyList(), emptyList())) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedShop by remember { mutableStateOf("all") }
+    var selectedCategory by remember { mutableStateOf("all") }
+    var sortMode by remember { mutableStateOf("recommended") }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
     var shopSearch by remember { mutableStateOf("") }
+    var pagesPerView by remember {
+        mutableIntStateOf(readerPrefs.getInt("pages_per_view", 1).let { if (it in listOf(1, 2, 4)) it else 1 })
+    }
+    var zoomedPageIndex by remember { mutableIntStateOf(-1) }
     var selectedFlyer by remember { mutableStateOf<BlixFlyer?>(null) }
     var flyerPages by remember { mutableStateOf<List<String>>(emptyList()) }
     var flyerPagesLoading by remember { mutableStateOf(false) }
@@ -491,8 +550,6 @@ fun BlixGazetkiScreen(
     var recognizingProduct by remember { mutableStateOf(false) }
     var draftProductName by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
 
     fun refresh() {
         scope.launch {
@@ -509,6 +566,48 @@ fun BlixGazetkiScreen(
                 error = "Nie udało się pobrać gazetek: ${e.message ?: "błąd połączenia"}"
             } finally {
                 loading = false
+            }
+        }
+    }
+
+
+    fun recognizeProductFromPage(
+        imageUrl: String,
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float
+    ) {
+        if (recognizingProduct) return
+        recognizingProduct = true
+        scope.launch {
+            try {
+                val productName = recognizeProductAt(
+                    context = context,
+                    imageUrl = imageUrl,
+                    touchX = x,
+                    touchY = y,
+                    viewWidth = width,
+                    viewHeight = height
+                )
+                if (productName.isNullOrBlank()) {
+                    Toast.makeText(
+                        context,
+                        "Nie rozpoznano tekstu w tym miejscu. Przytrzymaj nazwę produktu.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    draftProductName = productName
+                    showAddDialog = true
+                }
+            } catch (e: Exception) {
+                Toast.makeText(
+                    context,
+                    "Nie udało się rozpoznać tekstu: " + (e.message ?: "spróbuj ponownie"),
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                recognizingProduct = false
             }
         }
     }
@@ -554,16 +653,30 @@ fun BlixGazetkiScreen(
     }
 
     val orderedShops = remember(feed.shops, shopSearch) {
-        val priority = listOf("biedronka", "lidl", "kaufland", "aldi", "dino", "netto", "carrefour", "rossmann", "pepco", "action", "auchan", "zabka")
-        val filtered = feed.shops.filter { it.name.contains(shopSearch, true) || it.slug.contains(shopSearch, true) }
-        filtered.sortedWith(compareBy<BlixShop> {
-            val index = priority.indexOf(it.slug)
-            if (index < 0) Int.MAX_VALUE else index
-        }.thenBy { if (priority.contains(it.slug)) "" else it.name.lowercase() })
+        val filtered = feed.shops.filter {
+            it.name.contains(shopSearch, true) || it.slug.contains(shopSearch, true)
+        }
+        filtered.sortedWith(
+            compareBy<BlixShop> { shopCategoryOrder(it.slug, it.name) }
+                .thenBy { it.name.lowercase() }
+        )
     }
 
-    val visibleFlyers = remember(feed.flyers, selectedShop) {
-        if (selectedShop == "all") feed.flyers else feed.flyers.filter { it.shopSlug == selectedShop }
+    val visibleFlyers = remember(feed.flyers, selectedShop, selectedCategory, sortMode) {
+        val filtered = feed.flyers.filter { flyer ->
+            (selectedShop == "all" || flyer.shopSlug == selectedShop) &&
+                (selectedCategory == "all" || shopCategory(flyer.shopSlug, flyer.shopName) == selectedCategory)
+        }
+        when (sortMode) {
+            "az" -> filtered.sortedWith(compareBy<BlixFlyer> { it.shopName.lowercase() }.thenBy { it.title.lowercase() })
+            "za" -> filtered.sortedWith(compareByDescending<BlixFlyer> { it.shopName.lowercase() }.thenBy { it.title.lowercase() })
+            "title" -> filtered.sortedBy { it.title.lowercase() }
+            else -> filtered.sortedWith(
+                compareBy<BlixFlyer> { shopCategoryOrder(it.shopSlug, it.shopName) }
+                    .thenBy { it.shopName.lowercase() }
+                    .thenBy { it.title.lowercase() }
+            )
+        }
     }
 
     BackHandler(enabled = selectedFlyer != null) {
@@ -602,11 +715,54 @@ fun BlixGazetkiScreen(
                     label = { Text("🔍 Szukaj sklepu") }
                 )
 
+                Text("Kategoria gazetek", style = MaterialTheme.typography.labelLarge)
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).animateContentSize(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterButton("Wszystkie", selectedShop == "all") { selectedShop = "all" }
+                    FilterButton("Wszystkie", selectedCategory == "all") { selectedCategory = "all"; selectedShop = "all" }
+                    FilterButton("🛒 Spożywcze", selectedCategory == "grocery") { selectedCategory = "grocery"; selectedShop = "all" }
+                    FilterButton("🧴 Drogerie", selectedCategory == "drugstore") { selectedCategory = "drugstore"; selectedShop = "all" }
+                    FilterButton("Inne", selectedCategory == "other") { selectedCategory = "other"; selectedShop = "all" }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Sklepy", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.weight(1f))
+                    Box {
+                        TextButton(onClick = { sortMenuExpanded = true }) {
+                            Text(
+                                "Sortuj: " + when (sortMode) {
+                                    "az" -> "A–Z"
+                                    "za" -> "Z–A"
+                                    "title" -> "Nazwa gazetki"
+                                    else -> "Polecane"
+                                } + " ▾"
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuExpanded,
+                            onDismissRequest = { sortMenuExpanded = false }
+                        ) {
+                            listOf(
+                                "recommended" to "Polecane · spożywcze pierwsze",
+                                "az" to "Sklep A–Z",
+                                "za" to "Sklep Z–A",
+                                "title" to "Nazwa gazetki A–Z"
+                            ).forEach { (key, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = { sortMode = key; sortMenuExpanded = false }
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).animateContentSize(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterButton("Wszystkie sklepy", selectedShop == "all") { selectedShop = "all" }
                     orderedShops.forEach { shop ->
                         FilterButton(shop.name, selectedShop == shop.slug) { selectedShop = shop.slug }
                     }
@@ -625,18 +781,24 @@ fun BlixGazetkiScreen(
                         }
                     }
                 } else {
-                    Text(
-                        "Dostępne gazetki: ${visibleFlyers.size}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    AnimatedContent(
+                        targetState = visibleFlyers.size,
+                        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(100)) },
+                        label = "flyer_count"
+                    ) { count ->
+                        Text(
+                            "Dostępne gazetki: $count",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     LazyColumn(
                         Modifier.fillMaxWidth().weight(1f),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(visibleFlyers, key = { it.url }) { flyer ->
                             Card(
-                                Modifier.fillMaxWidth().clickable { selectedFlyer = flyer },
+                                Modifier.fillMaxWidth().animateContentSize().clickable { selectedFlyer = flyer },
                                 shape = RoundedCornerShape(18.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                             ) {
