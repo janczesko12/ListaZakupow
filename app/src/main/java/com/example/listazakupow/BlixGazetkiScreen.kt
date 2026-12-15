@@ -757,8 +757,8 @@ fun BlixGazetkiScreen(
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (selectedFlyer == null) {
             Column(
-                Modifier.fillMaxSize().padding(start = 18.dp, top = 20.dp, end = 18.dp, bottom = 78.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                Modifier.fillMaxSize().padding(start = 18.dp, top = 16.dp, end = 18.dp, bottom = 92.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -786,10 +786,10 @@ fun BlixGazetkiScreen(
                     label = { Text("🔍 Szukaj sklepu") }
                 )
 
-                Text("Kategoria gazetek", style = MaterialTheme.typography.labelLarge)
+                Text("Kategoria gazetek", style = MaterialTheme.typography.labelMedium)
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).animateContentSize(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     FilterButton("Wszystkie", selectedCategory == "all") { selectedCategory = "all"; selectedShop = "all" }
                     FilterButton("🛒 Spożywcze", selectedCategory == "grocery") { selectedCategory = "grocery"; selectedShop = "all" }
@@ -800,15 +800,23 @@ fun BlixGazetkiScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         if (popularShopSlugs.isEmpty()) "Wszystkie sklepy" else "Popularne sklepy",
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelMedium
                     )
-                    TextButton(onClick = {
-                        draftPopularShopSlugs = popularShopSlugs
-                        showPopularShopDialog = true
-                    }) { Text("Zmień ▾") }
+                    TextButton(
+                        onClick = {
+                            draftPopularShopSlugs = popularShopSlugs
+                            showPopularShopDialog = true
+                        },
+                        modifier = Modifier.height(28.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) { Text("Zmień ▾", style = MaterialTheme.typography.labelSmall) }
                     Spacer(Modifier.weight(1f))
                     Box {
-                        TextButton(onClick = { sortMenuExpanded = true }) {
+                        TextButton(
+                            onClick = { sortMenuExpanded = true },
+                            modifier = Modifier.height(28.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
                             Text(
                                 "Sortuj: " + when (sortMode) {
                                     "az" -> "A–Z"
@@ -838,7 +846,7 @@ fun BlixGazetkiScreen(
                 }
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).animateContentSize(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     FilterButton("Wszystkie", selectedShop == "all") { selectedShop = "all" }
                     orderedShops.forEach { shop ->
@@ -911,11 +919,6 @@ fun BlixGazetkiScreen(
                         }
                     }
                 }
-                Text(
-                    "Gazetki są wyświetlane z serwisu Blix. Ich treść i grafiki pozostają na serwerach wydawcy.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         } else {
             Column(Modifier.fillMaxSize()) {
