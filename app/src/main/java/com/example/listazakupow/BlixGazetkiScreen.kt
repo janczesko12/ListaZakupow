@@ -338,13 +338,7 @@ fun BlixGazetkiScreen(
     }
 
     BackHandler(enabled = selectedFlyer != null) {
-        val view = webView
-        if (view?.canGoBack() == true) {
-            view.goBack()
-        } else {
-            webView = null
-            selectedFlyer = null
-        }
+        selectedFlyer = null
     }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
