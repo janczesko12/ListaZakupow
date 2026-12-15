@@ -97,7 +97,15 @@ import kotlin.time.Duration.Companion.milliseconds
 
 private const val UPDATE_PREFS = "lista_zakupow_updates"
 private const val KEY_LAST_UPDATE_CHECK = "last_update_check"
+private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
 private const val UPDATE_CHECK_INTERVAL = 24L * 60L * 60L * 1000L
+
+private val APP_CHANGELOG = listOf(
+    "Masowe usuwanie produktów — zaznacz kilka pozycji i usuń je jednocześnie.",
+    "Czytelnik gazetek Blix z widokiem wielu stron i pełnym ekranem.",
+    "Ulepszone OCR — krótsze, bardziej konkretne nazwy rozpoznanych produktów.",
+    "Zaokrąglone logotypy sklepów i poprawki wyglądu."
+)
 private const val CHANNEL_UPDATES = "updates"
 private const val CHANNEL_ACTIVITY = "list_activity"
 private const val INVITE_VALIDITY_MS = 24L * 60L * 60L * 1000L
@@ -228,8 +236,17 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var upd by remember { mutableStateOf<GitHubRelease?>(null) }
+            var showChangelog by remember { mutableStateOf(false) }
             val ctx = LocalContext.current
             LaunchedEffect(Unit) {
+                val updatePrefs = ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
+                val previousVersion = updatePrefs.getInt(KEY_LAST_SEEN_VERSION_CODE, 0)
+                val currentVersion = BuildConfig.VERSION_CODE
+                if (previousVersion > 0 && currentVersion > previousVersion) {
+                    showChangelog = true
+                } else if (previousVersion == 0 || currentVersion > previousVersion) {
+                    updatePrefs.edit { putInt(KEY_LAST_SEEN_VERSION_CODE, currentVersion) }
+                }
                 // TEST korzysta z prywatnego kanału Firebase; GitHub latest jest tylko dla PUBLIC.
                 if (!isBetaBuild()) {
                     val last = ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_UPDATE_CHECK, 0L)
@@ -247,6 +264,37 @@ class MainActivity : ComponentActivity() {
             ListaZakupowTheme(darkTheme = isDark) {
                 Scaffold(modifier = Modifier.fillMaxSize().hapticTapFeedback(hap)) { p ->
                     LoginScreen(Modifier.padding(p), { thm = it }, { hap = it }, incomingInviteId) { incomingInviteId = null }
+                }
+                if (showChangelog) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).edit {
+                                putInt(KEY_LAST_SEEN_VERSION_CODE, BuildConfig.VERSION_CODE)
+                            }
+                            showChangelog = false
+                        },
+                        title = { Text("🎉 Co nowego w ListaZakupow?") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Wersja ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary)
+                                APP_CHANGELOG.forEach { item ->
+                                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("•", color = MaterialTheme.colorScheme.primary)
+                                        Text(item, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).edit {
+                                    putInt(KEY_LAST_SEEN_VERSION_CODE, BuildConfig.VERSION_CODE)
+                                }
+                                showChangelog = false
+                            }) { Text("ZROZUMIAŁEM") }
+                        }
+                    )
                 }
                 upd?.let { r ->
                     AlertDialog(onDismissRequest = { upd = null }, title = { Text("Aktualizacja") }, text = { Text("Dostępna nowa wersja: ${r.versionName}") },
