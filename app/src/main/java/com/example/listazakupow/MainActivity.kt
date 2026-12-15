@@ -1329,7 +1329,7 @@ fun UstawieniaScreen(currentEmail: String, onEmailChanged: (String) -> Unit, onT
                         if (!checkingBetaUpdate) {
                             checkingBetaUpdate = true
                             betaUpdateMessage = "Łączenie z prywatnym kanałem..."
-                            checkBetaLatestRelease { release ->
+                            checkBetaLatestRelease(allowSameVersion = true) { release ->
                                 checkingBetaUpdate = false
                                 if (release != null) {
                                     betaUpdateMessage = "Pobieranie " + release.versionName + "..."
