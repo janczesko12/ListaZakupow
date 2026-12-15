@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -488,23 +489,123 @@ private suspend fun recognizeProductAt(
         if (sqrt(dx * dx + dy * dy) > maxDistance) return null
     }
 
-    return cleanRecognizedProductName(selectedLine.text)
+    // ML Kit often splits a product title into two or three nearby lines.
+    // Use only lines from the same text block and close to the tapped line,
+    // so we can rebuild a title without accidentally reading the next advert.
+    val selectedBlock = recognizedText.textBlocks.firstOrNull { selectedLine in it.lines }
+    val lineHeight = max(rect.height(), 1)
+    val maxVerticalGap = max(lineHeight * 2.4f, bitmap.height * 0.035f)
+    val relatedLines = selectedBlock?.lines.orEmpty()
+        .filter { line ->
+            val box = line.boundingBox ?: return@filter false
+            val verticalGap = max(
+                max(rect.top - box.bottom, 0),
+                max(box.top - rect.bottom, 0)
+            ).toFloat()
+            val horizontalGap = max(
+                max(rect.left - box.right, 0),
+                max(box.left - rect.right, 0)
+            ).toFloat()
+            line == selectedLine ||
+                (verticalGap <= maxVerticalGap && horizontalGap <= bitmap.width * 0.18f)
+        }
+        .sortedBy { it.boundingBox?.top ?: Int.MAX_VALUE }
+        .take(4)
+
+    val titleText = relatedLines
+        .joinToString(" ") { it.text }
+        .ifBlank { selectedLine.text }
+
+    return cleanRecognizedProductName(titleText)
 }
 
 private fun cleanRecognizedProductName(raw: String): String {
-    var value = raw.replace('\n', ' ').replace('\r', ' ')
+    var value = raw
+        .replace('\n', ' ')
+        .replace('\r', ' ')
+        .replace(Regex("""[•|]+"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+
+    // Remove prices, common promotion labels and technical measurements.
     value = value.replace(
-        Regex("""(?i)\b(?:na\s+wagę|na\s+wadze|za\s+kg|cena\s+za\s+kg)\b"""),
+        Regex("""(?i)\b(?:na\s+wagę|na\s+wadze|za\s+kg|cena\s+za\s+kg|promocja|hit\s+cenowy|super\s+cena|cena\s+regularna)\b"""),
         " "
     )
     value = value.replace(
         Regex("""(?i)\b\d+[,.]\d{2}\s*(?:zł|pln)?(?:\s*/\s*(?:kg|100\s*g|szt\.?))?"""),
         " "
     )
-    value = value.replace(Regex("""(?i)\b\d+(?:[,.]\d+)?\s*(?:zł|pln)\b"""), " ")
-    value = value.replace(Regex("""(?i)\b(?:promocja|hit\s+cenowy|super\s+cena)\b"""), " ")
-    value = value.replace(Regex("""\s+"""), " ").trim(' ', '•', '|', '-', '.', ',', ':')
-    return value.take(80).trim()
+    value = value.replace(
+        Regex("""(?i)\b\d+(?:[,.]\d+)?\s*(?:zł|pln)\b"""),
+        " "
+    )
+    value = value.replace(
+        Regex("""(?i)\b\d+(?:[,.]\d+)?\s*(?:mm|cm|m|w|kw|v|mah|ah|l|ml|kg|g|mg|bar|db|hz|rpm|obr\.?/min)\b"""),
+        " "
+    )
+    value = value.replace(
+        Regex("""(?i)\b\d+\s*(?:w|kw|v|mah|ah|bar|hz)\b"""),
+        " "
+    )
+    value = value.replace(
+        Regex("""(?i)\b(?:xxxl|xxl|xl|xs|s/m|m/l|one\s+size)\b"""),
+        " "
+    )
+    value = value.replace(
+        Regex("""(?i)\b\d+(?:[,.]\d+)?\s*(?:w\s+zestawie|szt\.?|elementów|elementy)\b"""),
+        " "
+    )
+
+    // Cut technical / marketing suffixes that rarely belong to a shopping-list name.
+    value = value.replace(
+        Regex("""(?i)\s+(?:z\s+(?:otworem|wyświetlaczem|wyswietlaczem|akcesoriami|dodatkami|silnikiem|systemem|funkcją|funkcja|technologią|technologia)|o\s+mocy|o\s+pojemności|w\s+zestawie)\b.*$"""),
+        " "
+    )
+    value = value.replace(Regex("""\([^)]*\d[^)]*\)"""), " ")
+    value = value.replace(Regex("""\s*,\s*.*$"""), " ")
+    value = value.replace(Regex("""\s+"""), " ").trim(' ', '•', '|', '-', '.', ',', ':', ';')
+
+    if (value.isBlank()) return ""
+
+    val lower = value.lowercase()
+
+    // Normalize verbose catalogue labels to their useful product category.
+    // Keep meaningful distinctions (for example, a blender type or a vacuum form).
+    val canonicalNames = listOf(
+        Regex("""\bwyciskark\w*""") to "Wyciskarka obrotowa",
+        Regex("""\bsokowirówk\w*|\bsokowirowk\w*""") to "Sokowirówka",
+        Regex("""\bblender\s+kielich\w*""") to "Blender kielichowy",
+        Regex("""\bblender\s+ ręczn\w*""") to "Blender ręczny",
+        Regex("""\bblender\w*""") to "Blender",
+        Regex("""\brobot\s+kuchenn\w*""") to "Robot kuchenny",
+        Regex("""\b(?:mikser|mixer)\s+ręczn\w*|\bmikser\s+reczn\w*""") to "Mikser ręczny",
+        Regex("""\b(?:mikser|mixer)\w*""") to "Mikser",
+        Regex("""\bfrytkownic\w*""") to "Frytkownica beztłuszczowa",
+        Regex("""\bekspres\w*""") to "Ekspres do kawy",
+        Regex("""\b(?:odkurzacz)\s+pionow\w*""") to "Odkurzacz pionowy",
+        Regex("""\brobot\s+sprzątając\w*|\brobot\s+sprzataj\w*""") to "Robot sprzątający",
+        Regex("""\bczajnik\w*""") to "Czajnik elektryczny",
+        Regex("""\bmaszynk\w*\s+do\s+mięs\w*|\bmaszynk\w*\s+do\s+mies\w*""") to "Maszynka do mięsa",
+        Regex("""\bpateln\w*""") to "Patelnia",
+        Regex("""\bgarn\w*""") to "Garnek",
+        Regex("""\bgrill\w*""") to "Grill",
+        Regex("""\btoster\w*""") to "Toster",
+        Regex("""\bżelazk\w*|\bzelazk\w*""") to "Żelazko",
+        Regex("""\bdeska\s+do\s+prasowani\w*""") to "Deska do prasowania",
+        Regex("""\bsuszark\w*\s+do\s+włos\w*|\bsuszark\w*\s+do\s+wlos\w*""") to "Suszarka do włosów",
+        Regex("""\bszczoteczk\w*\s+elektryczn\w*""") to "Szczoteczka elektryczna",
+        Regex("""\bsmartfon\w*""") to "Smartfon",
+        Regex("""\bsłuchawk\w*|\bsluchawk\w*""") to "Słuchawki"
+    )
+    canonicalNames.firstOrNull { (pattern, _) -> pattern.containsMatchIn(lower) }
+        ?.let { return it.second }
+
+    // For ordinary products keep the short leading product phrase; drop trailing
+    // specifications and long advertising descriptions without changing the product.
+    val words = value.split(Regex("""\s+""")).filter { it.isNotBlank() }
+    val compact = words.take(7).joinToString(" ")
+    return compact.take(56).trim()
 }
 
 
@@ -1561,7 +1662,7 @@ private fun BlixShopLogo(
             AsyncImage(
                 model = logoUrl,
                 contentDescription = "Logo " + shopName,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)),
                 contentScale = ContentScale.Crop
             )
         } else {
