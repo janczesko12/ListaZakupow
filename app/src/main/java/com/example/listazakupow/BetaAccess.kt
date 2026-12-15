@@ -22,7 +22,7 @@ internal fun isBetaBuild(): Boolean = BuildConfig.VERSION_NAME.startsWith("TEST-
 private const val BETA_APK_PATH = "beta/releases/latest.apk"
 private const val BETA_RELEASE_INFO_PATH = "beta/releases/latest.json"
 
-internal fun checkBetaLatestRelease(onResult: (BetaRelease?) -> Unit) {
+internal fun checkBetaLatestRelease(allowSameVersion: Boolean = false, onResult: (BetaRelease?) -> Unit) {
     if (!isBetaBuild() || FirebaseAuth.getInstance().currentUser == null) {
         onResult(null)
         return
@@ -37,7 +37,7 @@ internal fun checkBetaLatestRelease(onResult: (BetaRelease?) -> Unit) {
                 val versionCode = json.optInt("versionCode", 0)
                 val versionName = json.optString("versionName", "")
                 val release = if (
-                    versionCode > BuildConfig.VERSION_CODE &&
+                    (allowSameVersion || versionCode > BuildConfig.VERSION_CODE) &&
                     versionName.startsWith("TEST-") &&
                     versionName.removePrefix("TEST-").toIntOrNull() != null
                 ) BetaRelease(versionCode, versionName) else null
