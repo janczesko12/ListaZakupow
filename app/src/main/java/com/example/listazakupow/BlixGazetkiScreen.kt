@@ -1,13 +1,7 @@
 package com.example.listazakupow
 
-import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,7 +19,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -46,7 +41,7 @@ data class BlixShop(
 data class BlixFlyer(
     val title: String,
     val url: String,
-    val publishedAt: String,
+    val validityLabel: String,
     val shopSlug: String,
     val shopName: String
 )
@@ -74,13 +69,72 @@ private object BlixRssRepository {
 
         val shopNames = shops.associate { it.slug to it.name }
         val flyers = readRss(BLIX_FLYERS_RSS).mapNotNull { entry ->
+            val dateRange = parseFlyerDateRange(entry.title) ?: return@mapNotNull null
+            if (!dateRange.isCurrentWeek) return@mapNotNull null
+
             val slug = Regex("/sklep/([^/]+)/gazetka/").find(entry.link)?.groupValues?.getOrNull(1)
                 ?: return@mapNotNull null
             val shopName = shopNames[slug] ?: prettyShopName(slug)
-            val title = entry.title.trim().ifBlank { "Gazetka $shopName" }
-            BlixFlyer(title, entry.link, entry.publishedAt, slug, shopName)
-        }
+            val title = entry.title.trim().ifBlank { "Gazetka " + shopName }
+            BlixFlyer(title, entry.link, dateRange.label, slug, shopName)
+        }.distinctBy { it.url }
         BlixFeedData(shops.ifEmpty { fallbackShops() }, flyers)
+    }
+
+
+    suspend fun loadFlyerPages(address: String): List<String> = withContext(Dispatchers.IO) {
+        val html = readHtml(address).replace("\\/", "/")
+        val matches = Regex("""(?i)(?:https?:)?//imgproxy\.blix\.pl/image/leaflet/[^"'\s<>]+""")
+            .findAll(html)
+            .map { it.value.replace("&amp;", "&").trimEnd(',', ')', ']', ';') }
+            .filter { it.contains(".jpg", true) || it.contains(".jpeg", true) || it.contains(".webp", true) || it.contains(".png", true) }
+            .toList()
+
+        val byPage = linkedMapOf<String, String>()
+        for (candidate in matches) {
+            val absolute = if (candidate.startsWith("//")) "https:" + candidate else candidate
+            val key = absolute.substringBefore('?')
+            val previous = byPage[key]
+            if (previous == null || bucketSize(absolute) > bucketSize(previous)) {
+                byPage[key] = absolute
+            }
+        }
+        byPage.values.toList()
+    }
+
+    suspend fun loadShopLogo(slug: String): String? = withContext(Dispatchers.IO) {
+        shopLogoCache[slug]?.let { return@withContext it }
+        val logo = runCatching {
+            val html = readHtml("https://blix.pl/sklep/" + slug + "/").replace("\\/", "/")
+            Regex("""(?i)(?:https?:)?//imgproxy\.blix\.pl/image/brand/[^"'\s<>]+""")
+                .find(html)?.value
+                ?.replace("&amp;", "&")
+                ?.let { if (it.startsWith("//")) "https:" + it else it }
+        }.getOrNull()
+        if (!logo.isNullOrBlank()) shopLogoCache[slug] = logo
+        logo
+    }
+
+    private val shopLogoCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun bucketSize(url: String): Int =
+        Regex("""[?&]bucket=(\d+)""").find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+
+    private fun readHtml(address: String): String {
+        val connection = URL(address).openConnection() as HttpURLConnection
+        connection.connectTimeout = 12_000
+        connection.readTimeout = 18_000
+        connection.instanceFollowRedirects = true
+        connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36 ListaZakupow")
+        connection.setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*")
+        try {
+            if (connection.responseCode !in 200..299) {
+                throw IllegalStateException("Blix zwrócił HTTP " + connection.responseCode)
+            }
+            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            connection.disconnect()
+        }
     }
 
     private fun readRss(address: String): List<RssEntry> {
@@ -150,6 +204,61 @@ private object BlixRssRepository {
 private fun escapeInvalidXmlEntities(xml: String): String =
     xml.replace(Regex("""&(?!(amp|lt|gt|apos|quot|#\d+|#x[0-9A-Fa-f]+);)"""), "&amp;")
 
+
+private data class FlyerDateRange(
+    val label: String,
+    val isCurrentWeek: Boolean
+)
+
+private fun parseFlyerDateRange(title: String): FlyerDateRange? {
+    val match = Regex("""(?<!\d)(\d{1,2})[./](\d{1,2})\s*[-–]\s*(\d{1,2})[./](\d{1,2})(?!\d)""")
+        .find(title) ?: return null
+
+    val startDay = match.groupValues[1].toIntOrNull() ?: return null
+    val startMonth = match.groupValues[2].toIntOrNull() ?: return null
+    val endDay = match.groupValues[3].toIntOrNull() ?: return null
+    val endMonth = match.groupValues[4].toIntOrNull() ?: return null
+
+    val today = java.util.Calendar.getInstance()
+    val utc = java.util.TimeZone.getTimeZone("UTC")
+    val weekStart = java.util.GregorianCalendar(utc).apply {
+        clear()
+        set(today.get(java.util.Calendar.YEAR), today.get(java.util.Calendar.MONTH), today.get(java.util.Calendar.DAY_OF_MONTH))
+    }
+    val daysSinceMonday = (weekStart.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7
+    weekStart.add(java.util.Calendar.DAY_OF_MONTH, -daysSinceMonday)
+    val weekEndExclusive = (weekStart.clone() as java.util.Calendar).apply {
+        add(java.util.Calendar.DAY_OF_MONTH, 7)
+    }
+
+    fun makeDate(year: Int, day: Int, month: Int): java.util.Calendar? {
+        return try {
+            java.util.GregorianCalendar(utc).apply {
+                isLenient = false
+                clear()
+                set(year, month - 1, day)
+                timeInMillis
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    val currentYear = today.get(java.util.Calendar.YEAR)
+    for (year in (currentYear - 1)..(currentYear + 1)) {
+        val start = makeDate(year, startDay, startMonth) ?: continue
+        val endYear = if (endMonth < startMonth || (endMonth == startMonth && endDay < startDay)) year + 1 else year
+        val end = makeDate(endYear, endDay, endMonth) ?: continue
+        val durationDays = (end.timeInMillis - start.timeInMillis) / 86_400_000L
+        val isShortWeeklyFlyer = durationDays in 0..6
+        val overlapsCurrentWeek = !end.before(weekStart) && start.before(weekEndExclusive)
+        if (isShortWeeklyFlyer && overlapsCurrentWeek) {
+            return FlyerDateRange(match.value.replace('-', '–'), true)
+        }
+    }
+    return null
+}
+
 private fun prettyShopName(slug: String): String =
     slug.split('-', '_').joinToString(" ") { word ->
         word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
@@ -168,8 +277,10 @@ fun BlixGazetkiScreen(
     var selectedShop by remember { mutableStateOf("all") }
     var shopSearch by remember { mutableStateOf("") }
     var selectedFlyer by remember { mutableStateOf<BlixFlyer?>(null) }
+    var flyerPages by remember { mutableStateOf<List<String>>(emptyList()) }
+    var flyerPagesLoading by remember { mutableStateOf(false) }
+    var flyerPagesError by remember { mutableStateOf<String?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
-    var webView by remember { mutableStateOf<WebView?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -189,6 +300,25 @@ fun BlixGazetkiScreen(
     }
 
     LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(selectedFlyer?.url) {
+        val flyer = selectedFlyer
+        flyerPages = emptyList()
+        flyerPagesError = null
+        if (flyer != null) {
+            flyerPagesLoading = true
+            try {
+                flyerPages = BlixRssRepository.loadFlyerPages(flyer.url)
+                if (flyerPages.isEmpty()) flyerPagesError = "Nie udało się znaleźć stron tej gazetki."
+            } catch (e: Exception) {
+                flyerPagesError = e.message ?: "Nie udało się pobrać stron gazetki."
+            } finally {
+                flyerPagesLoading = false
+            }
+        } else {
+            flyerPagesLoading = false
+        }
+    }
+
     DisposableEffect(selectedFlyer) {
         onViewerVisibilityChanged(selectedFlyer != null)
         onDispose { onViewerVisibilityChanged(false) }
@@ -226,7 +356,7 @@ fun BlixGazetkiScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("📰 Gazetki promocyjne", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Text("Aktualne gazetki z Blix", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Gazetki ważne w tym tygodniu • maks. 7 dni", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(onClick = { refresh() }, enabled = !loading) {
                         Text(if (loading) "Pobieranie…" else "⟳ Odśwież")
@@ -260,7 +390,7 @@ fun BlixGazetkiScreen(
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(if (error != null) "⚠️" else "🗞️", style = MaterialTheme.typography.displaySmall)
-                            Text(error ?: "Brak gazetek dla tego sklepu.", style = MaterialTheme.typography.bodyMedium)
+                            Text(error ?: "Brak krótkich gazetek obowiązujących w tym tygodniu.", style = MaterialTheme.typography.bodyMedium)
                             if (error != null) Button(onClick = { refresh() }) { Text("Spróbuj ponownie") }
                         }
                     }
@@ -284,10 +414,11 @@ fun BlixGazetkiScreen(
                                     Modifier.fillMaxWidth().padding(15.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Box(
-                                        Modifier.size(52.dp).background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp)),
-                                        contentAlignment = Alignment.Center
-                                    ) { Text("📰", style = MaterialTheme.typography.headlineSmall) }
+                                    BlixShopLogo(
+                                        slug = flyer.shopSlug,
+                                        shopName = flyer.shopName,
+                                        modifier = Modifier.size(58.dp)
+                                    )
                                     Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
                                         Text(flyer.shopName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                                         Text(
@@ -297,9 +428,12 @@ fun BlixGazetkiScreen(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (flyer.publishedAt.isNotBlank()) {
-                                            Text(flyer.publishedAt, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                        }
+                                        Text(
+                                            "Obowiązuje: " + flyer.validityLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
                                     }
                                     Text("›", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
                                 }
@@ -319,29 +453,64 @@ fun BlixGazetkiScreen(
                     Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = {
-                        if (webView?.canGoBack() == true) webView?.goBack() else {
-                            webView = null
-                            selectedFlyer = null
-                        }
-                    }) { Text("←", style = MaterialTheme.typography.headlineSmall) }
-                    Column(Modifier.weight(1f)) {
+                    IconButton(onClick = { selectedFlyer = null }) {
+                        Text("←", style = MaterialTheme.typography.headlineSmall)
+                    }
+                    BlixShopLogo(
+                        slug = selectedFlyer!!.shopSlug,
+                        shopName = selectedFlyer!!.shopName,
+                        modifier = Modifier.size(42.dp)
+                    )
+                    Column(Modifier.weight(1f).padding(start = 8.dp)) {
                         Text(selectedFlyer!!.shopName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         Text(selectedFlyer!!.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TextButton(onClick = { showAddDialog = true }) { Text("＋ Produkt") }
-                    IconButton(onClick = {
-                        webView?.stopLoading()
-                        webView = null
-                        selectedFlyer = null
-                    }) { Text("✕", style = MaterialTheme.typography.titleLarge) }
+                    IconButton(onClick = { selectedFlyer = null }) {
+                        Text("✕", style = MaterialTheme.typography.titleLarge)
+                    }
                 }
                 HorizontalDivider()
-                BlixWebViewer(
-                    url = selectedFlyer!!.url,
-                    onWebViewCreated = { webView = it },
-                    modifier = Modifier.fillMaxSize()
-                )
+                when {
+                    flyerPagesLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CircularProgressIndicator()
+                            Text("Pobieranie stron gazetki…")
+                        }
+                    }
+                    flyerPages.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(flyerPagesError ?: "Nie znaleziono stron gazetki.", style = MaterialTheme.typography.bodyMedium)
+                            Button(onClick = {
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(selectedFlyer!!.url)))
+                                } catch (_: Exception) {
+                                }
+                            }) { Text("Otwórz na stronie Blix") }
+                        }
+                    }
+                    else -> LazyColumn(
+                        Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(flyerPages.size) { index ->
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(
+                                    "Strona " + (index + 1) + " / " + flyerPages.size,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                AsyncImage(
+                                    model = flyerPages[index],
+                                    contentDescription = "Strona " + (index + 1) + " gazetki " + selectedFlyer!!.shopName,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentScale = ContentScale.FillWidth
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -383,54 +552,36 @@ fun BlixGazetkiScreen(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+
 @Composable
-private fun BlixWebViewer(
-    url: String,
-    onWebViewCreated: (WebView) -> Unit,
+private fun BlixShopLogo(
+    slug: String,
+    shopName: String,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    AndroidView(
-        modifier = modifier,
-        factory = {
-            WebView(context).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.useWideViewPort = true
-                settings.loadWithOverviewMode = true
-                settings.builtInZoomControls = true
-                settings.displayZoomControls = false
-                settings.javaScriptCanOpenWindowsAutomatically = false
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                webChromeClient = WebChromeClient()
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        val host = request.url.host.orEmpty().lowercase()
-                        if (host == "blix.pl" || host.endsWith(".blix.pl")) return false
-                        return try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, request.url))
-                            true
-                        } catch (_: Exception) {
-                            false
-                        }
-                    }
-                }
-                tag = url
-                onWebViewCreated(this)
-                loadUrl(url)
-            }
-        },
-        update = { view ->
-            if (view.tag != url) {
-                view.tag = url
-                view.loadUrl(url)
-            }
-            onWebViewCreated(view)
-        },
-        onRelease = { view ->
-            view.stopLoading()
-            view.destroy()
+    var logoUrl by remember(slug) { mutableStateOf<String?>(null) }
+    LaunchedEffect(slug) {
+        logoUrl = BlixRssRepository.loadShopLogo(slug)
+    }
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (!logoUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = logoUrl,
+                contentDescription = "Logo " + shopName,
+                modifier = Modifier.fillMaxSize().padding(4.dp),
+                contentScale = ContentScale.Fit
+            )
+        } else {
+            Text(
+                shopName.take(1).uppercase(),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
         }
-    )
+    }
 }
+
