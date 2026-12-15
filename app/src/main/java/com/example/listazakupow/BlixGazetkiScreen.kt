@@ -666,7 +666,8 @@ fun BlixGazetkiScreen(
                 if (flyerPages.isEmpty()) {
                     flyerPagesError = "Nie udało się znaleźć stron tej gazetki."
                 } else {
-                    zoomedPageIndex = 0
+                    // Open the flyer in the normal reader first. Fullscreen is opened only
+                    // when the user taps a specific page.
                     // Start downloading the first pages immediately, before the user scrolls.
                     // Coil performs these requests in the background and caches the result.
                     flyerPages.take(4).forEach { imageUrl ->
