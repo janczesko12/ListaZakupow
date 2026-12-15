@@ -110,6 +110,9 @@ dependencies {
         libs.coil.compose
     )
 
+    // On-device OCR: rozpoznawanie nazw produktów po przytrzymaniu strony gazetki.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+
     // Jetpack Compose
     implementation(
         platform(libs.androidx.compose.bom)
