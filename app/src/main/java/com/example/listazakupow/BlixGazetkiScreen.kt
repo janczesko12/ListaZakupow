@@ -7,6 +7,11 @@ import android.graphics.Rect
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -576,6 +581,7 @@ fun BlixGazetkiScreen(
         mutableIntStateOf(readerPrefs.getInt("pages_per_view", 1).let { if (it in listOf(1, 2, 4)) it else 1 })
     }
     var zoomedPageIndex by remember { mutableIntStateOf(-1) }
+    var showPagePicker by remember { mutableStateOf(false) }
     var selectedFlyer by remember { mutableStateOf<BlixFlyer?>(null) }
     var flyerPages by remember { mutableStateOf<List<String>>(emptyList()) }
     var flyerPagesLoading by remember { mutableStateOf(false) }
@@ -649,6 +655,7 @@ fun BlixGazetkiScreen(
     LaunchedEffect(selectedFlyer?.url) {
         val flyer = selectedFlyer
         zoomedPageIndex = -1
+        showPagePicker = false
         flyerPages = emptyList()
         flyerPagesError = null
         if (flyer != null) {
@@ -738,7 +745,11 @@ fun BlixGazetkiScreen(
     }
 
     BackHandler(enabled = selectedFlyer != null) {
-        if (zoomedPageIndex >= 0) zoomedPageIndex = -1 else selectedFlyer = null
+        when {
+            showPagePicker -> showPagePicker = false
+            zoomedPageIndex >= 0 -> zoomedPageIndex = -1
+            else -> selectedFlyer = null
+        }
     }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -939,22 +950,13 @@ fun BlixGazetkiScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    BlixViewModeHeading()
-                    FilterButton("1 na raz", pagesPerView == 1) {
-                        pagesPerView = 1
-                        readerPrefs.edit().putInt("pages_per_view", 1).apply()
-                    }
-                    FilterButton("2 na raz", pagesPerView == 2) {
-                        pagesPerView = 2
-                        readerPrefs.edit().putInt("pages_per_view", 2).apply()
-                    }
-                    FilterButton("4 na raz", pagesPerView == 4) {
-                        pagesPerView = 4
-                        readerPrefs.edit().putInt("pages_per_view", 4).apply()
+                    Spacer(Modifier.weight(1f))
+                    BlixViewModeMenu(pagesPerView) { selectedMode ->
+                        pagesPerView = selectedMode
+                        readerPrefs.edit().putInt("pages_per_view", selectedMode).apply()
                     }
                 }
                 AnimatedContent(
@@ -1113,21 +1115,27 @@ fun BlixGazetkiScreen(
                         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            enabled = zoomedPageIndex > 0,
-                            onClick = { zoomedPageIndex = (zoomedPageIndex - 1).coerceAtLeast(0) }
-                        ) { Text("‹", style = MaterialTheme.typography.headlineSmall) }
-                        Text(
-                            "Strona ${zoomedPageIndex + 1} / ${flyerPages.size}",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.titleMedium,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
-                        IconButton(
-                            enabled = zoomedPageIndex < flyerPages.lastIndex,
-                            onClick = { zoomedPageIndex = (zoomedPageIndex + 1).coerceAtMost(flyerPages.lastIndex) }
-                        ) { Text("›", style = MaterialTheme.typography.headlineSmall) }
-                        IconButton(onClick = { zoomedPageIndex = -1 }) {
+                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                            Text(
+                                selectedFlyer?.shopName.orEmpty(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                            Text(
+                                selectedFlyer?.title.orEmpty(),
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BlixViewModeMenu(pagesPerView) { selectedMode ->
+                            pagesPerView = selectedMode
+                            readerPrefs.edit().putInt("pages_per_view", selectedMode).apply()
+                            showPagePicker = false
+                            if (selectedMode > 1) zoomedPageIndex = -1
+                        }
+                        IconButton(onClick = { showPagePicker = false; zoomedPageIndex = -1 }) {
                             Text("✕", style = MaterialTheme.typography.titleLarge)
                         }
                     }
@@ -1138,7 +1146,7 @@ fun BlixGazetkiScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Box(
-                        Modifier.fillMaxSize().pointerInput(zoomedPageIndex, flyerPages.size) {
+                        Modifier.weight(1f).fillMaxWidth().pointerInput(zoomedPageIndex, flyerPages.size) {
                             var horizontalDistance = 0f
                             detectHorizontalDragGestures(
                                 onHorizontalDrag = { change, dragAmount ->
@@ -1158,19 +1166,139 @@ fun BlixGazetkiScreen(
                             )
                         }
                     ) {
-                        LazyColumn(Modifier.fillMaxSize()) {
-                            item {
-                                FlyerPageTile(
-                                    imageUrl = flyerPages[zoomedPageIndex],
-                                    pageNumber = zoomedPageIndex + 1,
-                                    pageCount = flyerPages.size,
-                                    pageHeight = null,
-                                    onTap = {},
-                                    onLongPress = { x, y, width, height ->
-                                        recognizeProductFromPage(flyerPages[zoomedPageIndex], x, y, width, height)
+                        AnimatedContent(
+                            targetState = zoomedPageIndex,
+                            modifier = Modifier.fillMaxSize(),
+                            transitionSpec = {
+                                val movingForward = targetState > initialState
+                                (slideInHorizontally(tween(320)) { width ->
+                                    if (movingForward) width else -width
+                                } + fadeIn(tween(250))) togetherWith
+                                    (slideOutHorizontally(tween(320)) { width ->
+                                        if (movingForward) -width else width
+                                    } + fadeOut(tween(210)))
+                            },
+                            label = "smooth_flyer_page_transition"
+                        ) { pageIndex ->
+                            if (pageIndex in flyerPages.indices) {
+                                LazyColumn(Modifier.fillMaxSize()) {
+                                    item {
+                                        FlyerPageTile(
+                                            imageUrl = flyerPages[pageIndex],
+                                            pageNumber = pageIndex + 1,
+                                            pageCount = flyerPages.size,
+                                            pageHeight = null,
+                                            onTap = {},
+                                            onLongPress = { x, y, width, height ->
+                                                recognizeProductFromPage(flyerPages[pageIndex], x, y, width, height)
+                                            }
+                                        )
                                     }
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showPagePicker,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                            enter = slideInVertically(tween(240)) { height -> height } + fadeIn(tween(180)),
+                            exit = slideOutVertically(tween(200)) { height -> height } + fadeOut(tween(150))
+                        ) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 270.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                                tonalElevation = 8.dp,
+                                shadowElevation = 8.dp
+                            ) {
+                                Column(
+                                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "Przejdź do strony",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Spacer(Modifier.weight(1f))
+                                        TextButton(onClick = { showPagePicker = false }) { Text("Gotowe") }
+                                    }
+                                    flyerPages.indices.toList().chunked(5).forEach { pageRow ->
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            pageRow.forEach { pageIndex ->
+                                                val isCurrent = pageIndex == zoomedPageIndex
+                                                Surface(
+                                                    modifier = Modifier.weight(1f).height(42.dp).clickable {
+                                                        zoomedPageIndex = pageIndex
+                                                        showPagePicker = false
+                                                    },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = if (isCurrent) MaterialTheme.colorScheme.primary
+                                                        else MaterialTheme.colorScheme.surfaceVariant,
+                                                    contentColor = if (isCurrent) MaterialTheme.colorScheme.onPrimary
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text(
+                                                            (pageIndex + 1).toString(),
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            repeat(5 - pageRow.size) {
+                                                Spacer(Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { showPagePicker = !showPagePicker }) {
+                                Text(
+                                    "Strona ${zoomedPageIndex + 1} / ${flyerPages.size}  ▾",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
+                            Spacer(Modifier.weight(1f))
+                            IconButton(
+                                enabled = zoomedPageIndex > 0,
+                                onClick = { zoomedPageIndex = (zoomedPageIndex - 1).coerceAtLeast(0) }
+                            ) { Text("‹", style = MaterialTheme.typography.headlineSmall) }
+                            IconButton(
+                                enabled = zoomedPageIndex < flyerPages.lastIndex,
+                                onClick = { zoomedPageIndex = (zoomedPageIndex + 1).coerceAtMost(flyerPages.lastIndex) }
+                            ) { Text("›", style = MaterialTheme.typography.headlineSmall) }
+                        }
+                        Box(
+                            Modifier.fillMaxWidth().height(4.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(50))
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth((zoomedPageIndex + 1).toFloat() / flyerPages.size.coerceAtLeast(1))
+                                    .fillMaxHeight()
+                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50))
+                            )
                         }
                     }
                 }
@@ -1215,6 +1343,49 @@ fun BlixGazetkiScreen(
     }
 }
 
+
+@Composable
+private fun BlixViewModeMenu(
+    selectedPagesPerView: Int,
+    onModeSelected: (Int) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(
+            onClick = { expanded = true },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            BlixViewModeHeading()
+            Text(" ▾", style = MaterialTheme.typography.titleSmall)
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            listOf(
+                1 to "1 strona na raz",
+                2 to "2 strony obok siebie",
+                4 to "4 strony jednocześnie"
+            ).forEach { (count, label) ->
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(label)
+                            if (selectedPagesPerView == count) {
+                                Spacer(Modifier.width(10.dp))
+                                Text("✓", color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onModeSelected(count)
+                    }
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun BlixViewModeHeading() {
