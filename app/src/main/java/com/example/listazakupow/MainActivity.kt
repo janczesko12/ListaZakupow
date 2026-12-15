@@ -953,7 +953,7 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
                 .align(Alignment.BottomCenter)
-                .offset(y = 10.dp)
+                .offset(y = (-4).dp)
                 .zIndex(10f), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth().padding(8.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                 DolnaNawigacjaItem("🛒", "Lista", wybranaZakladka == 0) { wybranaZakladka = 0 }
