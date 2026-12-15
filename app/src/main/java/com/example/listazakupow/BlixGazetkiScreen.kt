@@ -439,8 +439,17 @@ private suspend fun recognizeProductAt(
         recognizer.close()
     }
 
-    val x = (touchX / viewWidth * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
-    val y = (touchY / viewHeight * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+    // Map touch coordinates through ContentScale.Fit, including empty margins around a page thumbnail.
+    val scale = minOf(viewWidth / bitmap.width.toFloat(), viewHeight / bitmap.height.toFloat())
+    val renderedWidth = bitmap.width * scale
+    val renderedHeight = bitmap.height * scale
+    val imageLeft = (viewWidth - renderedWidth) / 2f
+    val imageTop = (viewHeight - renderedHeight) / 2f
+    val imageX = touchX - imageLeft
+    val imageY = touchY - imageTop
+    if (imageX !in 0f..renderedWidth || imageY !in 0f..renderedHeight) return null
+    val x = (imageX / renderedWidth * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+    val y = (imageY / renderedHeight * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
     val lines = recognizedText.textBlocks.flatMap { it.lines }
     val lineAtTouch = lines.firstOrNull { it.boundingBox?.contains(x, y) == true }
 
@@ -615,6 +624,7 @@ fun BlixGazetkiScreen(
     LaunchedEffect(Unit) { refresh() }
     LaunchedEffect(selectedFlyer?.url) {
         val flyer = selectedFlyer
+        zoomedPageIndex = -1
         flyerPages = emptyList()
         flyerPagesError = null
         if (flyer != null) {
@@ -680,7 +690,7 @@ fun BlixGazetkiScreen(
     }
 
     BackHandler(enabled = selectedFlyer != null) {
-        selectedFlyer = null
+        if (zoomedPageIndex >= 0) zoomedPageIndex = -1 else selectedFlyer = null
     }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -873,6 +883,41 @@ fun BlixGazetkiScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Widok:", style = MaterialTheme.typography.labelLarge)
+                    FilterButton("1 na raz", pagesPerView == 1) {
+                        pagesPerView = 1
+                        readerPrefs.edit().putInt("pages_per_view", 1).apply()
+                    }
+                    FilterButton("2 na raz", pagesPerView == 2) {
+                        pagesPerView = 2
+                        readerPrefs.edit().putInt("pages_per_view", 2).apply()
+                    }
+                    FilterButton("4 na raz", pagesPerView == 4) {
+                        pagesPerView = 4
+                        readerPrefs.edit().putInt("pages_per_view", 4).apply()
+                    }
+                }
+                AnimatedContent(
+                    targetState = pagesPerView,
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
+                    label = "pages_per_view_label"
+                ) { count ->
+                    Text(
+                        when (count) {
+                            1 -> "Duży podgląd • jedna strona"
+                            2 -> "Widok podwójny • dwie strony obok siebie"
+                            else -> "Miniatury • cztery strony jednocześnie"
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 when {
                     flyerPagesLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -891,69 +936,108 @@ fun BlixGazetkiScreen(
                             }) { Text("Otwórz na stronie Blix") }
                         }
                     }
-                    else -> LazyColumn(
-                        Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(flyerPages.size) { index ->
-                            Column(Modifier.fillMaxWidth()) {
-                                Text(
-                                    "Strona " + (index + 1) + " / " + flyerPages.size,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                AsyncImage(
-                                    model = flyerPages[index],
-                                    contentDescription = "Strona " + (index + 1) + " gazetki " + selectedFlyer!!.shopName +
-                                        ". Przytrzymaj nazwę produktu, aby dodać ją do listy.",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .pointerInput(flyerPages[index], recognizingProduct) {
-                                            detectTapGestures(
-                                                onLongPress = { offset ->
-                                                    if (!recognizingProduct) {
-                                                        recognizingProduct = true
-                                                        val imageWidth = size.width.toFloat()
-                                                        val imageHeight = size.height.toFloat()
-                                                        scope.launch {
-                                                            try {
-                                                                val productName = recognizeProductAt(
-                                                                    context = context,
-                                                                    imageUrl = flyerPages[index],
-                                                                    touchX = offset.x,
-                                                                    touchY = offset.y,
-                                                                    viewWidth = imageWidth,
-                                                                    viewHeight = imageHeight
-                                                                )
-                                                                if (productName.isNullOrBlank()) {
-                                                                    Toast.makeText(
-                                                                        context,
-                                                                        "Nie rozpoznano tekstu w tym miejscu. Przytrzymaj nazwę produktu.",
-                                                                        Toast.LENGTH_SHORT
-                                                                    ).show()
-                                                                } else {
-                                                                    draftProductName = productName
-                                                                    showAddDialog = true
-                                                                }
-                                                            } catch (e: Exception) {
-                                                                Toast.makeText(
-                                                                    context,
-                                                                    "Nie udało się rozpoznać tekstu: " +
-                                                                        (e.message ?: "spróbuj ponownie"),
-                                                                    Toast.LENGTH_LONG
-                                                                ).show()
-                                                            } finally {
-                                                                recognizingProduct = false
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            )
-                                        },
-                                    contentScale = ContentScale.FillWidth
-                                )
+                    else -> AnimatedContent(
+                        targetState = pagesPerView,
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
+                        label = "flyer_page_layout"
+                    ) { viewCount ->
+                        if (viewCount == 1) {
+                            LazyColumn(
+                                Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                itemsIndexed(flyerPages, key = { _, url -> url }) { index, imageUrl ->
+                                    FlyerPageTile(
+                                        imageUrl = imageUrl,
+                                        pageNumber = index + 1,
+                                        pageCount = flyerPages.size,
+                                        pageHeight = null,
+                                        onTap = {},
+                                        onLongPress = { x, y, width, height ->
+                                            recognizeProductFromPage(imageUrl, x, y, width, height)
+                                        }
+                                    )
+                                }
                             }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                itemsIndexed(flyerPages, key = { _, url -> url }) { index, imageUrl ->
+                                    FlyerPageTile(
+                                        imageUrl = imageUrl,
+                                        pageNumber = index + 1,
+                                        pageCount = flyerPages.size,
+                                        pageHeight = if (viewCount == 2) 340.dp else 205.dp,
+                                        onTap = { zoomedPageIndex = index },
+                                        onLongPress = { x, y, width, height ->
+                                            recognizeProductFromPage(imageUrl, x, y, width, height)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (zoomedPageIndex in flyerPages.indices) {
+        Dialog(
+            onDismissRequest = { zoomedPageIndex = -1 },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background,
+                shape = RoundedCornerShape(0.dp)
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            enabled = zoomedPageIndex > 0,
+                            onClick = { zoomedPageIndex = (zoomedPageIndex - 1).coerceAtLeast(0) }
+                        ) { Text("‹", style = MaterialTheme.typography.headlineSmall) }
+                        Text(
+                            "Strona ${zoomedPageIndex + 1} / ${flyerPages.size}",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        IconButton(
+                            enabled = zoomedPageIndex < flyerPages.lastIndex,
+                            onClick = { zoomedPageIndex = (zoomedPageIndex + 1).coerceAtMost(flyerPages.lastIndex) }
+                        ) { Text("›", style = MaterialTheme.typography.headlineSmall) }
+                        IconButton(onClick = { zoomedPageIndex = -1 }) {
+                            Text("✕", style = MaterialTheme.typography.titleLarge)
+                        }
+                    }
+                    Text(
+                        "Przytrzymaj nazwę produktu, aby rozpoznać ją i dodać do listy.",
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        item {
+                            FlyerPageTile(
+                                imageUrl = flyerPages[zoomedPageIndex],
+                                pageNumber = zoomedPageIndex + 1,
+                                pageCount = flyerPages.size,
+                                pageHeight = null,
+                                onTap = {},
+                                onLongPress = { x, y, width, height ->
+                                    recognizeProductFromPage(flyerPages[zoomedPageIndex], x, y, width, height)
+                                }
+                            )
                         }
                     }
                 }
@@ -998,6 +1082,55 @@ fun BlixGazetkiScreen(
     }
 }
 
+
+@Composable
+private fun FlyerPageTile(
+    imageUrl: String,
+    pageNumber: Int,
+    pageCount: Int,
+    pageHeight: androidx.compose.ui.unit.Dp?,
+    onTap: () -> Unit,
+    onLongPress: (Float, Float, Float, Float) -> Unit
+) {
+    Column(
+        Modifier.fillMaxWidth().animateContentSize(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            "Strona " + pageNumber + " / " + pageCount,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Card(
+            modifier = Modifier.fillMaxWidth().animateContentSize(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            AsyncImage(
+                model = imageUrl,
+                contentDescription = "Strona " + pageNumber + " gazetki. Kliknij, aby powiększyć; przytrzymaj tekst produktu, aby go dodać.",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (pageHeight == null) Modifier else Modifier.height(pageHeight))
+                    .pointerInput(imageUrl) {
+                        detectTapGestures(
+                            onTap = { onTap() },
+                            onLongPress = { offset ->
+                                onLongPress(
+                                    offset.x,
+                                    offset.y,
+                                    size.width.toFloat(),
+                                    size.height.toFloat()
+                                )
+                            }
+                        )
+                    },
+                contentScale = if (pageHeight == null) ContentScale.FillWidth else ContentScale.Fit
+            )
+        }
+    }
+}
 
 @Composable
 private fun BlixShopLogo(
