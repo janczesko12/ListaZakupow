@@ -13,9 +13,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,6 +65,15 @@ import java.net.URL
 
 private const val BLIX_FLYERS_RSS = "https://blix.pl/rss/gazetki"
 private const val BLIX_SHOPS_RSS = "https://blix.pl/rss/sklepy"
+
+private val POPULAR_SHOP_PRIORITY = listOf("lidl", "biedronka", "kaufland", "dino")
+private val DEFAULT_POPULAR_SHOPS = setOf("lidl", "biedronka", "kaufland", "dino")
+private val DEFAULT_POPULAR_SHOP_ENTRIES = listOf(
+    BlixShop("Lidl", "lidl", "https://blix.pl/sklep/lidl/"),
+    BlixShop("Biedronka", "biedronka", "https://blix.pl/sklep/biedronka/"),
+    BlixShop("Kaufland", "kaufland", "https://blix.pl/sklep/kaufland/"),
+    BlixShop("Dino", "dino", "https://blix.pl/sklep/dino/")
+)
 
 data class BlixShop(
     val name: String,
@@ -545,6 +558,16 @@ fun BlixGazetkiScreen(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedShop by remember { mutableStateOf("all") }
+    var popularShopSlugs by remember {
+        mutableStateOf(
+            readerPrefs.getStringSet("popular_shop_slugs", null)
+                ?.toSet()
+                ?.takeIf { it.isNotEmpty() }
+                ?: DEFAULT_POPULAR_SHOPS
+        )
+    }
+    var draftPopularShopSlugs by remember { mutableStateOf(popularShopSlugs) }
+    var showPopularShopDialog by remember { mutableStateOf(false) }
     var selectedCategory by remember { mutableStateOf("all") }
     var sortMode by remember { mutableStateOf("recommended") }
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -635,6 +658,7 @@ fun BlixGazetkiScreen(
                 if (flyerPages.isEmpty()) {
                     flyerPagesError = "Nie udało się znaleźć stron tej gazetki."
                 } else {
+                    zoomedPageIndex = 0
                     // Start downloading the first pages immediately, before the user scrolls.
                     // Coil performs these requests in the background and caches the result.
                     flyerPages.take(4).forEach { imageUrl ->
@@ -663,19 +687,39 @@ fun BlixGazetkiScreen(
         onDispose { onViewerVisibilityChanged(false) }
     }
 
-    val orderedShops = remember(feed.shops, shopSearch) {
-        val filtered = feed.shops.filter {
-            it.name.contains(shopSearch, true) || it.slug.contains(shopSearch, true)
+    val popularShopOptions = remember(feed.shops) {
+        (DEFAULT_POPULAR_SHOP_ENTRIES + feed.shops)
+            .distinctBy { it.slug }
+            .sortedWith(
+                compareBy<BlixShop> {
+                    val rank = POPULAR_SHOP_PRIORITY.indexOf(it.slug)
+                    if (rank < 0) Int.MAX_VALUE else rank
+                }.thenBy { it.name.lowercase() }
+            )
+    }
+
+    val orderedShops = remember(feed.shops, shopSearch, popularShopSlugs, popularShopOptions) {
+        val available = if (popularShopSlugs.isEmpty()) feed.shops else {
+            popularShopOptions.filter { it.slug in popularShopSlugs }
         }
-        filtered.sortedWith(
-            compareBy<BlixShop> { shopCategoryOrder(it.slug, it.name) }
+        available.filter {
+            it.name.contains(shopSearch, true) || it.slug.contains(shopSearch, true)
+        }.sortedWith(
+            compareBy<BlixShop> {
+                val rank = POPULAR_SHOP_PRIORITY.indexOf(it.slug)
+                if (rank < 0) Int.MAX_VALUE else rank
+            }.thenBy { shopCategoryOrder(it.slug, it.name) }
                 .thenBy { it.name.lowercase() }
         )
     }
 
-    val visibleFlyers = remember(feed.flyers, selectedShop, selectedCategory, sortMode) {
+    val visibleFlyers = remember(
+        feed.flyers, selectedShop, selectedCategory, sortMode, popularShopSlugs, shopSearch
+    ) {
         val filtered = feed.flyers.filter { flyer ->
-            (selectedShop == "all" || flyer.shopSlug == selectedShop) &&
+            (shopSearch.isNotBlank() || popularShopSlugs.isEmpty() || flyer.shopSlug in popularShopSlugs) &&
+                (shopSearch.isBlank() || flyer.shopName.contains(shopSearch, true) || flyer.shopSlug.contains(shopSearch, true)) &&
+                (selectedShop == "all" || flyer.shopSlug == selectedShop) &&
                 (selectedCategory == "all" || shopCategory(flyer.shopSlug, flyer.shopName) == selectedCategory)
         }
         when (sortMode) {
@@ -683,7 +727,10 @@ fun BlixGazetkiScreen(
             "za" -> filtered.sortedWith(compareByDescending<BlixFlyer> { it.shopName.lowercase() }.thenBy { it.title.lowercase() })
             "title" -> filtered.sortedBy { it.title.lowercase() }
             else -> filtered.sortedWith(
-                compareBy<BlixFlyer> { shopCategoryOrder(it.shopSlug, it.shopName) }
+                compareBy<BlixFlyer> {
+                    val rank = POPULAR_SHOP_PRIORITY.indexOf(it.shopSlug)
+                    if (rank < 0) Int.MAX_VALUE else rank
+                }.thenBy { shopCategoryOrder(it.shopSlug, it.shopName) }
                     .thenBy { it.shopName.lowercase() }
                     .thenBy { it.title.lowercase() }
             )
@@ -738,7 +785,14 @@ fun BlixGazetkiScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Sklepy", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        if (popularShopSlugs.isEmpty()) "Wszystkie sklepy" else "Popularne sklepy",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    TextButton(onClick = {
+                        draftPopularShopSlugs = popularShopSlugs
+                        showPopularShopDialog = true
+                    }) { Text("Zmień ▾") }
                     Spacer(Modifier.weight(1f))
                     Box {
                         TextButton(onClick = { sortMenuExpanded = true }) {
@@ -756,7 +810,7 @@ fun BlixGazetkiScreen(
                             onDismissRequest = { sortMenuExpanded = false }
                         ) {
                             listOf(
-                                "recommended" to "Polecane · spożywcze pierwsze",
+                                "recommended" to "Polecane · Lidl, Biedronka, Kaufland, Dino",
                                 "az" to "Sklep A–Z",
                                 "za" to "Sklep Z–A",
                                 "title" to "Nazwa gazetki A–Z"
@@ -773,7 +827,7 @@ fun BlixGazetkiScreen(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).animateContentSize(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterButton("Wszystkie sklepy", selectedShop == "all") { selectedShop = "all" }
+                    FilterButton("Wszystkie", selectedShop == "all") { selectedShop = "all" }
                     orderedShops.forEach { shop ->
                         FilterButton(shop.name, selectedShop == shop.slug) { selectedShop = shop.slug }
                     }
@@ -889,7 +943,7 @@ fun BlixGazetkiScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("Widok:", style = MaterialTheme.typography.labelLarge)
+                    BlixViewModeHeading()
                     FilterButton("1 na raz", pagesPerView == 1) {
                         pagesPerView = 1
                         readerPrefs.edit().putInt("pages_per_view", 1).apply()
@@ -953,7 +1007,7 @@ fun BlixGazetkiScreen(
                                         pageNumber = index + 1,
                                         pageCount = flyerPages.size,
                                         pageHeight = null,
-                                        onTap = {},
+                                        onTap = { zoomedPageIndex = index },
                                         onLongPress = { x, y, width, height ->
                                             recognizeProductFromPage(imageUrl, x, y, width, height)
                                         }
@@ -986,6 +1040,62 @@ fun BlixGazetkiScreen(
                 }
             }
         }
+    }
+
+    if (showPopularShopDialog) {
+        AlertDialog(
+            onDismissRequest = { showPopularShopDialog = false },
+            title = { Text("Wybierz popularne sklepy") },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .heightIn(max = 440.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        "Domyślnie zaznaczone są Lidl, Biedronka, Kaufland i Dino. Możesz zaznaczyć inne sklepy lub odznaczyć wszystkie, aby pokazywać pełną listę.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    popularShopOptions.forEach { shop ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                draftPopularShopSlugs = if (shop.slug in draftPopularShopSlugs) {
+                                    draftPopularShopSlugs - shop.slug
+                                } else {
+                                    draftPopularShopSlugs + shop.slug
+                                }
+                            }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = shop.slug in draftPopularShopSlugs,
+                                onCheckedChange = { checked ->
+                                    draftPopularShopSlugs = if (checked) {
+                                        draftPopularShopSlugs + shop.slug
+                                    } else {
+                                        draftPopularShopSlugs - shop.slug
+                                    }
+                                }
+                            )
+                            Text(shop.name, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    popularShopSlugs = draftPopularShopSlugs.toSet()
+                    readerPrefs.edit().putStringSet("popular_shop_slugs", popularShopSlugs.toSet()).apply()
+                    selectedShop = "all"
+                    showPopularShopDialog = false
+                }) { Text("ZAPISZ") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPopularShopDialog = false }) { Text("ANULUJ") }
+            }
+        )
     }
 
     if (zoomedPageIndex in flyerPages.indices) {
@@ -1022,23 +1132,45 @@ fun BlixGazetkiScreen(
                         }
                     }
                     Text(
-                        "Przytrzymaj nazwę produktu, aby rozpoznać ją i dodać do listy.",
+                        "Przesuń w lewo lub prawo, aby zmienić stronę. Przytrzymaj nazwę produktu, aby dodać ją do listy.",
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    LazyColumn(Modifier.fillMaxSize()) {
-                        item {
-                            FlyerPageTile(
-                                imageUrl = flyerPages[zoomedPageIndex],
-                                pageNumber = zoomedPageIndex + 1,
-                                pageCount = flyerPages.size,
-                                pageHeight = null,
-                                onTap = {},
-                                onLongPress = { x, y, width, height ->
-                                    recognizeProductFromPage(flyerPages[zoomedPageIndex], x, y, width, height)
-                                }
+                    Box(
+                        Modifier.fillMaxSize().pointerInput(zoomedPageIndex, flyerPages.size) {
+                            var horizontalDistance = 0f
+                            detectHorizontalDragGestures(
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    horizontalDistance += dragAmount
+                                },
+                                onDragEnd = {
+                                    when {
+                                        horizontalDistance < -60f ->
+                                            zoomedPageIndex = (zoomedPageIndex + 1).coerceAtMost(flyerPages.lastIndex)
+                                        horizontalDistance > 60f ->
+                                            zoomedPageIndex = (zoomedPageIndex - 1).coerceAtLeast(0)
+                                    }
+                                    horizontalDistance = 0f
+                                },
+                                onDragCancel = { horizontalDistance = 0f }
                             )
+                        }
+                    ) {
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            item {
+                                FlyerPageTile(
+                                    imageUrl = flyerPages[zoomedPageIndex],
+                                    pageNumber = zoomedPageIndex + 1,
+                                    pageCount = flyerPages.size,
+                                    pageHeight = null,
+                                    onTap = {},
+                                    onLongPress = { x, y, width, height ->
+                                        recognizeProductFromPage(flyerPages[zoomedPageIndex], x, y, width, height)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1083,6 +1215,47 @@ fun BlixGazetkiScreen(
     }
 }
 
+
+@Composable
+private fun BlixViewModeHeading() {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            Modifier.size(34.dp)
+                .border(2.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(9.dp))
+                .padding(5.dp)
+        ) {
+            Column(
+                Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                repeat(2) {
+                    Row(
+                        Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        repeat(2) {
+                            Box(
+                                Modifier.weight(1f)
+                                    .fillMaxHeight()
+                                    .border(1.3.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(3.dp))
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            "WIDOK",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.7.sp,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
 
 @Composable
 private fun FlyerPageTile(
