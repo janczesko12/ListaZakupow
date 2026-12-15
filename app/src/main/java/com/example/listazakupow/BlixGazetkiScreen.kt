@@ -1,10 +1,14 @@
 package com.example.listazakupow
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.graphics.Rect
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,6 +23,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import coil.imageLoader
@@ -27,6 +33,15 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text as MlKitText
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.math.max
+import kotlin.math.sqrt
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.net.HttpURLConnection
@@ -268,6 +283,82 @@ private fun parseFlyerDateRange(title: String): FlyerDateRange? {
     return null
 }
 
+
+private suspend fun recognizeProductAt(
+    context: Context,
+    imageUrl: String,
+    touchX: Float,
+    touchY: Float,
+    viewWidth: Float,
+    viewHeight: Float
+): String? {
+    if (viewWidth <= 0f || viewHeight <= 0f) return null
+
+    val imageResult = context.imageLoader.execute(
+        ImageRequest.Builder(context)
+            .data(imageUrl)
+            .allowHardware(false)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .build()
+    )
+    val bitmap = imageResult.drawable?.toBitmap() ?: return null
+
+    val image = InputImage.fromBitmap(bitmap, 0)
+    val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    val recognizedText = try {
+        suspendCancellableCoroutine<MlKitText> { continuation ->
+            recognizer.process(image)
+                .addOnSuccessListener { result ->
+                    if (continuation.isActive) continuation.resume(result)
+                }
+                .addOnFailureListener { error ->
+                    if (continuation.isActive) continuation.resumeWithException(error)
+                }
+        }
+    } finally {
+        recognizer.close()
+    }
+
+    val x = (touchX / viewWidth * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+    val y = (touchY / viewHeight * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+    val lines = recognizedText.textBlocks.flatMap { it.lines }
+    val lineAtTouch = lines.firstOrNull { it.boundingBox?.contains(x, y) == true }
+
+    val selectedLine = lineAtTouch ?: lines.minByOrNull { line ->
+        val rect = line.boundingBox ?: return@minByOrNull Float.MAX_VALUE
+        val dx = max(max(rect.left - x, 0), x - rect.right).toFloat()
+        val dy = max(max(rect.top - y, 0), y - rect.bottom).toFloat()
+        dx * dx + dy * dy
+    } ?: return null
+
+    val rect = selectedLine.boundingBox ?: return null
+    if (lineAtTouch == null) {
+        val dx = max(max(rect.left - x, 0), x - rect.right).toFloat()
+        val dy = max(max(rect.top - y, 0), y - rect.bottom).toFloat()
+        val maxDistance = max(bitmap.width, bitmap.height) * 0.10f
+        if (sqrt(dx * dx + dy * dy) > maxDistance) return null
+    }
+
+    return cleanRecognizedProductName(selectedLine.text)
+}
+
+private fun cleanRecognizedProductName(raw: String): String {
+    var value = raw.replace('\n', ' ').replace('\r', ' ')
+    value = value.replace(
+        Regex("""(?i)\b(?:na\s+wagę|na\s+wadze|za\s+kg|cena\s+za\s+kg)\b"""),
+        " "
+    )
+    value = value.replace(
+        Regex("""(?i)\b\d+[,.]\d{2}\s*(?:zł|pln)?(?:\s*/\s*(?:kg|100\s*g|szt\.?))?"""),
+        " "
+    )
+    value = value.replace(Regex("""(?i)\b\d+(?:[,.]\d+)?\s*(?:zł|pln)\b"""), " ")
+    value = value.replace(Regex("""(?i)\b(?:promocja|hit\s+cenowy|super\s+cena)\b"""), " ")
+    value = value.replace(Regex("""\s+"""), " ").trim(' ', '•', '|', '-', '.', ',', ':')
+    return value.take(80).trim()
+}
+
 private fun prettyShopName(slug: String): String =
     slug.split('-', '_').joinToString(" ") { word ->
         word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
@@ -289,6 +380,8 @@ fun BlixGazetkiScreen(
     var flyerPages by remember { mutableStateOf<List<String>>(emptyList()) }
     var flyerPagesLoading by remember { mutableStateOf(false) }
     var flyerPagesError by remember { mutableStateOf<String?>(null) }
+    var recognizingProduct by remember { mutableStateOf(false) }
+    var draftProductName by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -483,12 +576,22 @@ fun BlixGazetkiScreen(
                         Text(selectedFlyer!!.shopName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         Text(selectedFlyer!!.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    TextButton(onClick = { showAddDialog = true }) { Text("＋ Produkt") }
+                    TextButton(onClick = {
+                        draftProductName = ""
+                        showAddDialog = true
+                    }) { Text("＋ Produkt") }
                     IconButton(onClick = { selectedFlyer = null }) {
                         Text("✕", style = MaterialTheme.typography.titleLarge)
                     }
                 }
                 HorizontalDivider()
+                Text(
+                    if (recognizingProduct) "Rozpoznaję nazwę produktu…"
+                    else "Przytrzymaj nazwę produktu na stronie, aby dodać ją do listy.",
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 when {
                     flyerPagesLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -521,8 +624,52 @@ fun BlixGazetkiScreen(
                                 )
                                 AsyncImage(
                                     model = flyerPages[index],
-                                    contentDescription = "Strona " + (index + 1) + " gazetki " + selectedFlyer!!.shopName,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    contentDescription = "Strona " + (index + 1) + " gazetki " + selectedFlyer!!.shopName +
+                                        ". Przytrzymaj nazwę produktu, aby dodać ją do listy.",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pointerInput(flyerPages[index], recognizingProduct) {
+                                            detectTapGestures(
+                                                onLongPress = { offset ->
+                                                    if (!recognizingProduct) {
+                                                        recognizingProduct = true
+                                                        val imageWidth = size.width.toFloat()
+                                                        val imageHeight = size.height.toFloat()
+                                                        scope.launch {
+                                                            try {
+                                                                val productName = recognizeProductAt(
+                                                                    context = context,
+                                                                    imageUrl = flyerPages[index],
+                                                                    touchX = offset.x,
+                                                                    touchY = offset.y,
+                                                                    viewWidth = imageWidth,
+                                                                    viewHeight = imageHeight
+                                                                )
+                                                                if (productName.isNullOrBlank()) {
+                                                                    Toast.makeText(
+                                                                        context,
+                                                                        "Nie rozpoznano tekstu w tym miejscu. Przytrzymaj nazwę produktu.",
+                                                                        Toast.LENGTH_SHORT
+                                                                    ).show()
+                                                                } else {
+                                                                    draftProductName = productName
+                                                                    showAddDialog = true
+                                                                }
+                                                            } catch (e: Exception) {
+                                                                Toast.makeText(
+                                                                    context,
+                                                                    "Nie udało się rozpoznać tekstu: " +
+                                                                        (e.message ?: "spróbuj ponownie"),
+                                                                    Toast.LENGTH_LONG
+                                                                ).show()
+                                                            } finally {
+                                                                recognizingProduct = false
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                        },
                                     contentScale = ContentScale.FillWidth
                                 )
                             }
@@ -534,7 +681,6 @@ fun BlixGazetkiScreen(
     }
 
     if (showAddDialog) {
-        var productName by remember { mutableStateOf("") }
         var category by remember { mutableStateOf("glowna") }
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
@@ -542,8 +688,8 @@ fun BlixGazetkiScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
-                        value = productName,
-                        onValueChange = { productName = it },
+                        value = draftProductName,
+                        onValueChange = { draftProductName = it },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         label = { Text("Nazwa produktu") }
@@ -559,11 +705,12 @@ fun BlixGazetkiScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (productName.isNotBlank()) {
-                        onAddProduct(productName.trim(), category)
+                    if (draftProductName.isNotBlank()) {
+                        onAddProduct(draftProductName.trim(), category)
+                        draftProductName = ""
                         showAddDialog = false
                     }
-                }, enabled = productName.isNotBlank()) { Text("DODAJ") }
+                }, enabled = draftProductName.isNotBlank()) { Text("DODAJ") }
             },
             dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("ANULUJ") } }
         )
