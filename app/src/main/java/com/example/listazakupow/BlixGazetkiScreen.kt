@@ -21,6 +21,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,6 +86,9 @@ private object BlixRssRepository {
 
 
     suspend fun loadFlyerPages(address: String): List<String> = withContext(Dispatchers.IO) {
+        // Keep the page URL list in memory: reopening the same flyer skips the HTML request.
+        flyerPagesCache[address]?.let { return@withContext it }
+
         val html = readHtml(address).replace("\\/", "/")
         val matches = Regex("""(?i)(?:https?:)?//imgproxy\.blix\.pl/image/leaflet/[^"'\s<>]+""")
             .findAll(html)
@@ -99,7 +105,9 @@ private object BlixRssRepository {
                 byPage[key] = absolute
             }
         }
-        byPage.values.toList()
+        val pages = byPage.values.toList()
+        if (pages.isNotEmpty()) flyerPagesCache[address] = pages
+        pages
     }
 
     suspend fun loadShopLogo(slug: String): String? = withContext(Dispatchers.IO) {
@@ -116,6 +124,7 @@ private object BlixRssRepository {
     }
 
     private val shopLogoCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val flyerPagesCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
 
     private fun bucketSize(url: String): Int =
         Regex("""[?&]bucket=(\d+)""").find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
@@ -308,7 +317,22 @@ fun BlixGazetkiScreen(
             flyerPagesLoading = true
             try {
                 flyerPages = BlixRssRepository.loadFlyerPages(flyer.url)
-                if (flyerPages.isEmpty()) flyerPagesError = "Nie udało się znaleźć stron tej gazetki."
+                if (flyerPages.isEmpty()) {
+                    flyerPagesError = "Nie udało się znaleźć stron tej gazetki."
+                } else {
+                    // Start downloading the first pages immediately, before the user scrolls.
+                    // Coil performs these requests in the background and caches the result.
+                    flyerPages.take(4).forEach { imageUrl ->
+                        context.imageLoader.enqueue(
+                            ImageRequest.Builder(context)
+                                .data(imageUrl)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .networkCachePolicy(CachePolicy.ENABLED)
+                                .build()
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 flyerPagesError = e.message ?: "Nie udało się pobrać stron gazetki."
             } finally {
@@ -565,8 +589,8 @@ private fun BlixShopLogo(
             AsyncImage(
                 model = logoUrl,
                 contentDescription = "Logo " + shopName,
-                modifier = Modifier.fillMaxSize().padding(4.dp),
-                contentScale = ContentScale.Fit
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
             )
         } else {
             Text(
