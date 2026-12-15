@@ -306,6 +306,10 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
     var inviteOwnerName by remember { mutableStateOf("") }; var inviteLoading by remember { mutableStateOf(false) }; var inviteError by remember { mutableStateOf<String?>(null) }
 
     var pUsun by remember { mutableStateOf<Produkt?>(null) }; var pEdytuj by remember { mutableStateOf<Produkt?>(null) }; var pSklep by remember { mutableStateOf<Produkt?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedProductIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pokazDialogMasowegoUsuwania by remember { mutableStateOf(false) }
+    var masoweUsuwanieTrwa by remember { mutableStateOf(false) }
     var wybranaZakladka by remember { mutableIntStateOf(0) }
     var wybranySklep by remember { mutableStateOf<String?>(null) }
     var wybranaKategoria by remember { mutableStateOf("wszystkie") }
@@ -558,6 +562,12 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
     }
 
     LaunchedEffect(sklepy.toList(), przeciaganieSklepu) { if (!przeciaganieSklepu) { posortowaneSklepyLocal.clear(); posortowaneSklepyLocal.addAll(sklepy) } }
+
+    LaunchedEffect(lista.map { it.id }) {
+        val existingIds = lista.map { it.id }.toSet()
+        selectedProductIds = selectedProductIds.intersect(existingIds)
+        if (selectedProductIds.isEmpty()) selectionMode = false
+    }
 
     LaunchedEffect(lista.toList(), wybranaKategoria, wyszukiwanieProduktu, trybSortowania) {
         val fraza = wyszukiwanieProduktu.lowercase()
@@ -821,7 +831,17 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                     shape = RoundedCornerShape(16.dp),
                                     textStyle = MaterialTheme.typography.bodyMedium
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(4.dp))
+                                IconButton(
+                                    onClick = {
+                                        selectionMode = !selectionMode
+                                        selectedProductIds = emptySet()
+                                    },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Text(if (selectionMode) "✕" else "☑", style = MaterialTheme.typography.titleLarge,
+                                        color = MaterialTheme.colorScheme.primary)
+                                }
                                 Button(
                                     onClick = { pokazDialogSortowania = true },
                                     modifier = Modifier.height(60.dp),
@@ -838,10 +858,39 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                 FilterButton("Wszystkie", wybranaKategoria == "wszystkie") { wybranaKategoria = "wszystkie" }
                                 sklepy.forEach { s -> FilterButton("${s.emoji} ${s.nazwa}", wybranaKategoria == s.id) { wybranaKategoria = s.id } }
                             }
+                            if (selectionMode) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Zaznaczono: ${selectedProductIds.size}", modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.labelLarge)
+                                    TextButton(onClick = {
+                                        val visibleIds = posortowanaListaLocal.map { it.id }.toSet()
+                                        selectedProductIds = if (visibleIds.isNotEmpty() && selectedProductIds.containsAll(visibleIds))
+                                            selectedProductIds - visibleIds else selectedProductIds + visibleIds
+                                    }) { Text("Wszystkie") }
+                                    Button(
+                                        enabled = selectedProductIds.isNotEmpty() && !masoweUsuwanieTrwa,
+                                        onClick = { pokazDialogMasowegoUsuwania = true },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) { Text("Usuń (${selectedProductIds.size})") }
+                                    TextButton(onClick = { selectedProductIds = emptySet(); selectionMode = false }) { Text("Anuluj") }
+                                }
+                            }
                         }
                         Box(modifier = Modifier.weight(1f)) {
                             if(posortowanaListaLocal.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.BottomCenter) { EmptyShoppingImage() }
-                            else ProductDragList(posortowanaListaLocal, trybSortowania == "reczna", { f, t -> val itm = posortowanaListaLocal.removeAt(f); posortowanaListaLocal.add(t, itm) }, { zapiszNowaKolejnosc(posortowanaListaLocal) }, { p, c -> db.collection("shoppingLists").document(p.id).update(mapOf("kupione" to c, "kupioneOd" to if(c) System.currentTimeMillis() else 0L)) }, { pUsun = it }, { pEdytuj = it }, sklepy, { pSklep = it })
+                            else ProductDragList(
+                                posortowanaListaLocal, trybSortowania == "reczna",
+                                { f, t -> val itm = posortowanaListaLocal.removeAt(f); posortowanaListaLocal.add(t, itm) },
+                                { zapiszNowaKolejnosc(posortowanaListaLocal) },
+                                { p, c -> db.collection("shoppingLists").document(p.id).update(mapOf("kupione" to c, "kupioneOd" to if(c) System.currentTimeMillis() else 0L)) },
+                                { pUsun = it }, { pEdytuj = it }, sklepy, { pSklep = it },
+                                selectionMode = selectionMode,
+                                selectedProductIds = selectedProductIds,
+                                onSelectionChange = { id, checked ->
+                                    selectedProductIds = if (checked) selectedProductIds + id else selectedProductIds - id
+                                }
+                            )
                         }
                     }
                     1 -> if(wybranySklep == null) SklepyScreen(posortowaneSklepyLocal, { wybranySklep = it }, { pDodajSklep = true }, { sEdytuj = it }, { sUsun = it }, { przeciaganieSklepu = true }, { przeciaganieSklepu = false; zapiszNowaKolejnoscSklepow(posortowaneSklepyLocal) }, { f, t -> val itm = posortowaneSklepyLocal.removeAt(f); posortowaneSklepyLocal.add(t, itm) })
@@ -929,6 +978,34 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                 confirmButton = { TextButton(onClick = { db.collection("shoppingLists").document(p.id).delete(); pUsun = null }) { Text("USUŃ", color = Color.Red) } },
                 dismissButton = { TextButton(onClick = { pUsun = null }) { Text("ANULUJ") } })
         }
+        if (pokazDialogMasowegoUsuwania) {
+            AlertDialog(
+                onDismissRequest = { if (!masoweUsuwanieTrwa) pokazDialogMasowegoUsuwania = false },
+                title = { Text("Usuń zaznaczone produkty") },
+                text = { Text("Czy na pewno usunąć ${selectedProductIds.size} zaznaczonych produktów? Tej operacji nie można cofnąć.") },
+                confirmButton = {
+                    TextButton(enabled = !masoweUsuwanieTrwa, onClick = {
+                        val ids = selectedProductIds.toList()
+                        if (ids.isNotEmpty()) {
+                            masoweUsuwanieTrwa = true
+                            deleteProductsInBatches(ids, onSuccess = {
+                                masoweUsuwanieTrwa = false
+                                pokazDialogMasowegoUsuwania = false
+                                selectedProductIds = emptySet()
+                                selectionMode = false
+                                Toast.makeText(ctx, "Usunięto ${ids.size} produktów", Toast.LENGTH_SHORT).show()
+                            }, onFailure = { error ->
+                                masoweUsuwanieTrwa = false
+                                Toast.makeText(ctx, "Nie udało się usunąć produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
+                            })
+                        }
+                    }) { Text(if (masoweUsuwanieTrwa) "USUWANIE…" else "USUŃ", color = Color.Red) }
+                },
+                dismissButton = {
+                    TextButton(enabled = !masoweUsuwanieTrwa, onClick = { pokazDialogMasowegoUsuwania = false }) { Text("ANULUJ") }
+                }
+            )
+        }
 
         if (pokazWspoldzielenie) UdostepnijListeDialog(auth.currentUser?.uid ?: "", imie, { pokazWspoldzielenie = false }, { pokazWspoldzielenie = false })
         if (pokazZaproszenie) PotwierdzZaproszenieDialog(
@@ -1000,7 +1077,13 @@ fun RowScope.DolnaNawigacjaItem(icon: String, label: String, selected: Boolean, 
 }
 
 @Composable
-fun ProductDragList(produkty: List<Produkt>, canDrag: Boolean = true, onMove: (Int, Int) -> Unit, onDragEnd: () -> Unit, onToggle: (Produkt, Boolean) -> Unit, onDelete: (Produkt) -> Unit, onEdit: (Produkt) -> Unit, sklepy: List<Sklep>, onAssign: (Produkt) -> Unit) {
+fun ProductDragList(
+    produkty: List<Produkt>, canDrag: Boolean = true, onMove: (Int, Int) -> Unit, onDragEnd: () -> Unit,
+    onToggle: (Produkt, Boolean) -> Unit, onDelete: (Produkt) -> Unit, onEdit: (Produkt) -> Unit,
+    sklepy: List<Sklep>, onAssign: (Produkt) -> Unit,
+    selectionMode: Boolean = false, selectedProductIds: Set<String> = emptySet(),
+    onSelectionChange: (String, Boolean) -> Unit = { _, _ -> }
+) {
     val state = rememberLazyListState()
     var dragged by remember { mutableStateOf<Produkt?>(null) }
     var curIdx by remember { mutableStateOf<Int?>(null) }
@@ -1022,7 +1105,7 @@ fun ProductDragList(produkty: List<Produkt>, canDrag: Boolean = true, onMove: (I
         LazyColumn(Modifier.fillMaxSize(), state, userScrollEnabled = dragged == null) {
             items(produkty, { it.id }) { p ->
                 Card(Modifier.fillMaxWidth().padding(bottom = 8.dp).graphicsLayer { alpha = if(p == dragged) 0f else 1f }.then(
-                    if (canDrag) Modifier.pointerInput(p.id) {
+                    if (canDrag && !selectionMode) Modifier.pointerInput(p.id) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { o -> val i = produkty.indexOf(p); if(i >= 0) { val v = state.layoutInfo.visibleItemsInfo.find { it.key == p.id }; if(v != null) { offY = o.y; viewY = v.offset + o.y; curIdx = i; dragged = p } } },
                             onDrag = { c, d -> c.consume(); viewY += d.y; scroll = if(viewY < 100) -15f else if(viewY > 800) 15f else 0f; checkSwap() },
@@ -1030,7 +1113,12 @@ fun ProductDragList(produkty: List<Produkt>, canDrag: Boolean = true, onMove: (I
                             onDragCancel = { dragged = null; curIdx = null; scroll = 0f }
                         )
                     } else Modifier
-                )) { ProductCardContent(p, onToggle, onDelete, onEdit, sklepy.find { it.id == p.kategoria }?.nazwa, onAssign) }
+                )) {
+                    ProductCardContent(
+                        p, onToggle, onDelete, onEdit, sklepy.find { it.id == p.kategoria }?.nazwa, onAssign,
+                        selectionMode, p.id in selectedProductIds, { product, checked -> onSelectionChange(product.id, checked) }
+                    )
+                }
             }
         }
         if(dragged != null) Card(Modifier.fillMaxWidth().offset { IntOffset(0, (viewY - offY).roundToInt()) }.scale(1.05f)) { ProductCardContent(dragged!!, onToggle, onDelete, onEdit, sklepy.find { it.id == dragged!!.kategoria }?.nazwa) }
@@ -1073,23 +1161,102 @@ fun SklepyScreen(sklepy: List<Sklep>, onClick: (String) -> Unit, onAdd: () -> Un
 fun ListaSklepuScreen(id: String, s: Sklep?, lista: List<Produkt>, imie: String, onBack: () -> Unit, onDelete: (Produkt) -> Unit, onEdit: (Produkt) -> Unit, onAssign: (Produkt) -> Unit) {
     val ctx = LocalContext.current
     val prods = lista.filter { it.kategoria == id }
+    var selectionMode by remember(id) { mutableStateOf(false) }
+    var selectedIds by remember(id) { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkDeleteDialog by remember(id) { mutableStateOf(false) }
+    var bulkDeleteRunning by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(prods.map { it.id }) {
+        selectedIds = selectedIds.intersect(prods.map { it.id }.toSet())
+        if (selectedIds.isEmpty()) selectionMode = false
+    }
     Column(Modifier.fillMaxSize().padding(24.dp).padding(bottom = 8.dp)) {
         TextButton(onClick = onBack) { Text("← Wróć") }
-        Text(s?.nazwa ?: id, style = MaterialTheme.typography.headlineSmall)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(s?.nazwa ?: id, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = { selectionMode = !selectionMode; selectedIds = emptySet() }) {
+                Text(if (selectionMode) "Anuluj" else "Zaznacz")
+            }
+        }
+        if (selectionMode) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Zaznaczono: ${selectedIds.size}", modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelLarge)
+                TextButton(onClick = {
+                    val ids = prods.map { it.id }.toSet()
+                    selectedIds = if (ids.isNotEmpty() && selectedIds.containsAll(ids)) selectedIds - ids else selectedIds + ids
+                }) { Text("Wszystkie") }
+                Button(enabled = selectedIds.isNotEmpty() && !bulkDeleteRunning,
+                    onClick = { showBulkDeleteDialog = true },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                    Text("Usuń (${selectedIds.size})")
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             var n by remember { mutableStateOf("") }
             OutlinedTextField(value = n, onValueChange = { n = it }, label = { Text("Produkt") }, modifier = Modifier.weight(1f))
             Button(onClick = { if(n.isNotBlank()) { dodajProduktDoListy(ctx, n, imie, id); n = "" } }) { Text("+") }
         }
         LazyColumn(Modifier.weight(1f).padding(top = 16.dp)) {
-            items(prods, { it.id }) { p -> Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) { ProductCardContent(p, { prod, c -> FirebaseFirestore.getInstance().collection("shoppingLists").document(prod.id).update("kupione", c, "kupioneOd", if(c) System.currentTimeMillis() else 0L) }, onDelete, onEdit, s?.nazwa, onAssign) } }
+            items(prods, { it.id }) { p ->
+                Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    ProductCardContent(
+                        p,
+                        { prod, c -> FirebaseFirestore.getInstance().collection("shoppingLists").document(prod.id).update("kupione", c, "kupioneOd", if(c) System.currentTimeMillis() else 0L) },
+                        onDelete, onEdit, s?.nazwa, onAssign,
+                        selectionMode, p.id in selectedIds,
+                        { product, checked -> selectedIds = if (checked) selectedIds + product.id else selectedIds - product.id }
+                    )
+                }
+            }
         }
+    }
+    if (showBulkDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!bulkDeleteRunning) showBulkDeleteDialog = false },
+            title = { Text("Usuń zaznaczone produkty") },
+            text = { Text("Czy na pewno usunąć ${selectedIds.size} zaznaczonych produktów? Tej operacji nie można cofnąć.") },
+            confirmButton = {
+                TextButton(enabled = !bulkDeleteRunning, onClick = {
+                    val ids = selectedIds.toList()
+                    if (ids.isNotEmpty()) {
+                        bulkDeleteRunning = true
+                        deleteProductsInBatches(ids, onSuccess = {
+                            bulkDeleteRunning = false
+                            showBulkDeleteDialog = false
+                            selectedIds = emptySet()
+                            selectionMode = false
+                            Toast.makeText(ctx, "Usunięto ${ids.size} produktów", Toast.LENGTH_SHORT).show()
+                        }, onFailure = { error ->
+                            bulkDeleteRunning = false
+                            Toast.makeText(ctx, "Nie udało się usunąć produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
+                        })
+                    }
+                }) { Text(if (bulkDeleteRunning) "USUWANIE…" else "USUŃ", color = Color.Red) }
+            },
+            dismissButton = {
+                TextButton(enabled = !bulkDeleteRunning, onClick = { showBulkDeleteDialog = false }) { Text("ANULUJ") }
+            }
+        )
     }
 }
 
 @Composable
-fun ProductCardContent(p: Produkt, onToggle: (Produkt, Boolean) -> Unit, onDelete: (Produkt) -> Unit, onEdit: (Produkt) -> Unit, shopName: String? = null, onAssign: ((Produkt) -> Unit)? = null) {
+fun ProductCardContent(
+    p: Produkt, onToggle: (Produkt, Boolean) -> Unit, onDelete: (Produkt) -> Unit,
+    onEdit: (Produkt) -> Unit, shopName: String? = null, onAssign: ((Produkt) -> Unit)? = null,
+    selectionMode: Boolean = false, selected: Boolean = false,
+    onSelectionChange: ((Produkt, Boolean) -> Unit)? = null
+) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (selectionMode) {
+            Checkbox(
+                modifier = Modifier.scale(0.78f),
+                checked = selected,
+                onCheckedChange = { onSelectionChange?.invoke(p, it) }
+            )
+        }
         Checkbox(modifier = Modifier.scale(0.78f), checked = p.kupione, onCheckedChange = { onToggle(p, it) })
         Column(Modifier.weight(1f).padding(start = 4.dp, end = 4.dp)) {
             Text(p.nazwa, style = MaterialTheme.typography.bodyMedium, softWrap = true, maxLines = 4, textDecoration = if(p.kupione) TextDecoration.LineThrough else TextDecoration.None)
@@ -1602,6 +1769,31 @@ fun dodajProduktDoListy(ctx: Context, nazwa: String, imie: String, kategoria: St
 fun zapiszNowaKolejnosc(prods: List<Produkt>) {
     val db = FirebaseFirestore.getInstance()
     prods.forEachIndexed { i, p -> db.collection("shoppingLists").document(p.id).update("kolejnosc", i.toLong()) }
+}
+
+private fun deleteProductsInBatches(
+    productIds: List<String>,
+    onSuccess: () -> Unit,
+    onFailure: (Exception) -> Unit
+) {
+    val chunks = productIds.distinct().filter { it.isNotBlank() }.chunked(450)
+    if (chunks.isEmpty()) {
+        onSuccess()
+        return
+    }
+    val db = FirebaseFirestore.getInstance()
+    fun commitChunk(index: Int) {
+        val batch = db.batch()
+        chunks[index].forEach { id ->
+            batch.delete(db.collection("shoppingLists").document(id))
+        }
+        batch.commit()
+            .addOnSuccessListener {
+                if (index + 1 < chunks.size) commitChunk(index + 1) else onSuccess()
+            }
+            .addOnFailureListener { error -> onFailure(error) }
+    }
+    commitChunk(0)
 }
 
 fun zapiszNowaKolejnoscSklepow(sklepy: List<Sklep>) {
