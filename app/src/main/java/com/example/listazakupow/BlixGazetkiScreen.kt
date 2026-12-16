@@ -429,6 +429,12 @@ private data class ProductOcrLine(
     val cleanedText: String
 )
 
+private data class RankedProductOcrCluster(
+    val lines: List<ProductOcrLine>,
+    val distance: Float,
+    val containsTouch: Boolean
+)
+
 private fun distanceToOcrLine(line: ProductOcrLine, x: Float, y: Float): Float {
     val rect = line.bounds
     val dx = max(max(rect.left.toFloat() - x, 0f), x - rect.right.toFloat())
@@ -575,16 +581,10 @@ private suspend fun recognizeProductAt(
             }
         }
 
-    data class RankedCluster(
-        val lines: List<ProductOcrLine>,
-        val distance: Float,
-        val containsTouch: Boolean
-    )
-
     val rankedClusters = clusters.map { cluster ->
         val distance = cluster.minOf { distanceToOcrLine(it, x.toFloat(), y.toFloat()) }
         val containsTouch = cluster.any { it.bounds.contains(x, y) }
-        RankedCluster(cluster, distance, containsTouch)
+        RankedProductOcrCluster(cluster, distance, containsTouch)
     }.sortedBy { it.distance }
 
     val best = rankedClusters.firstOrNull() ?: return null
@@ -607,7 +607,7 @@ private suspend fun recognizeProductAt(
     val titleText = best.lines
         .sortedWith(compareBy<ProductOcrLine> { it.bounds.top }.thenBy { it.bounds.left })
         .joinToString(" ") { it.cleanedText }
-        .replace(Regex("""\\s+"""), " ")
+        .replace(Regex("""\s+"""), " ")
         .trim()
 
     return cleanRecognizedProductName(titleText).takeIf { it.isNotBlank() }
