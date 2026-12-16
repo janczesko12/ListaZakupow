@@ -103,7 +103,7 @@ private const val UPDATE_CHECK_INTERVAL = 24L * 60L * 60L * 1000L
 private val APP_CHANGELOG = listOf(
     "Masowe usuwanie produktów — zaznacz kilka pozycji i usuń je jednocześnie.",
     "Czytelnik gazetek Blix z widokiem wielu stron i pełnym ekranem.",
-    "Ulepszone OCR — krótsze, bardziej konkretne nazwy rozpoznanych produktów.",
+    "Dokładniejsze rozpoznawanie produktu po przytrzymaniu — oddzielanie nazw sąsiednich ofert.",
     "Zaokrąglone logotypy sklepów i poprawki wyglądu."
 )
 private const val CHANNEL_UPDATES = "updates"
