@@ -906,22 +906,61 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                 FilterButton("Wszystkie", wybranaKategoria == "wszystkie") { wybranaKategoria = "wszystkie" }
                                 sklepy.forEach { s -> FilterButton("${s.emoji} ${s.nazwa}", wybranaKategoria == s.id) { wybranaKategoria = s.id } }
                             }
-                            if (selectionMode) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("Zaznaczono: ${selectedProductIds.size}", modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.labelLarge)
-                                    TextButton(onClick = {
-                                        val visibleIds = posortowanaListaLocal.map { it.id }.toSet()
-                                        selectedProductIds = if (visibleIds.isNotEmpty() && selectedProductIds.containsAll(visibleIds))
-                                            selectedProductIds - visibleIds else selectedProductIds + visibleIds
-                                    }) { Text("Wszystkie") }
-                                    Button(
-                                        enabled = selectedProductIds.isNotEmpty() && !masoweUsuwanieTrwa,
-                                        onClick = { pokazDialogMasowegoUsuwania = true },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                    ) { Text("Usuń (${selectedProductIds.size})") }
-                                    TextButton(onClick = { selectedProductIds = emptySet(); selectionMode = false }) { Text("Anuluj") }
+                            if (selectionMode && selectedProductIds.isNotEmpty()) {
+                                var selectionMenuExpanded by remember { mutableStateOf(false) }
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                        .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Zaznaczono: ${selectedProductIds.size}",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Box {
+                                        IconButton(onClick = { selectionMenuExpanded = true }) {
+                                            Text("⋮", style = MaterialTheme.typography.titleLarge)
+                                        }
+                                        DropdownMenu(
+                                            expanded = selectionMenuExpanded,
+                                            onDismissRequest = { selectionMenuExpanded = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Usuń zaznaczone (${selectedProductIds.size})") },
+                                                leadingIcon = { Text("🗑️") },
+                                                enabled = !masoweUsuwanieTrwa,
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    pokazDialogMasowegoUsuwania = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Zaznacz wszystkie") },
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    selectedProductIds = posortowanaListaLocal.map { it.id }.toSet()
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Odznacz wszystkie") },
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    selectedProductIds = emptySet()
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Zakończ zaznaczanie") },
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    selectedProductIds = emptySet()
+                                                    selectionMode = false
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1225,19 +1264,47 @@ fun ListaSklepuScreen(id: String, s: Sklep?, lista: List<Produkt>, imie: String,
                 Text(if (selectionMode) "Anuluj" else "Zaznacz")
             }
         }
-        if (selectionMode) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Zaznaczono: ${selectedIds.size}", modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelLarge)
-                TextButton(onClick = {
-                    val ids = prods.map { it.id }.toSet()
-                    selectedIds = if (ids.isNotEmpty() && selectedIds.containsAll(ids)) selectedIds - ids else selectedIds + ids
-                }) { Text("Wszystkie") }
-                Button(enabled = selectedIds.isNotEmpty() && !bulkDeleteRunning,
-                    onClick = { showBulkDeleteDialog = true },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                    Text("Usuń (${selectedIds.size})")
+        if (selectionMode && selectedIds.isNotEmpty()) {
+            var selectionMenuExpanded by remember { mutableStateOf(false) }
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Zaznaczono: ${selectedIds.size}",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Box {
+                    IconButton(onClick = { selectionMenuExpanded = true }) {
+                        Text("⋮", style = MaterialTheme.typography.titleLarge)
+                    }
+                    DropdownMenu(expanded = selectionMenuExpanded, onDismissRequest = { selectionMenuExpanded = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Usuń zaznaczone (${selectedIds.size})") },
+                            leadingIcon = { Text("🗑️") },
+                            enabled = !bulkDeleteRunning,
+                            onClick = { selectionMenuExpanded = false; showBulkDeleteDialog = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Zaznacz wszystkie") },
+                            onClick = {
+                                selectionMenuExpanded = false
+                                selectedIds = prods.map { it.id }.toSet()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Odznacz wszystkie") },
+                            onClick = { selectionMenuExpanded = false; selectedIds = emptySet() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Zakończ zaznaczanie") },
+                            onClick = { selectionMenuExpanded = false; selectedIds = emptySet(); selectionMode = false }
+                        )
+                    }
                 }
             }
         }
@@ -1313,7 +1380,6 @@ fun ProductCardContent(
         }
         onAssign?.let { IconButton(onClick = { it(p) }, modifier = Modifier.size(30.dp)) { Text("🏪", fontSize = 15.sp) } }
         Box(modifier = Modifier.size(36.dp).clickable { onEdit(p) }, contentAlignment = Alignment.Center) { Text("✏️") }
-        Box(modifier = Modifier.size(36.dp).clickable { onDelete(p) }, contentAlignment = Alignment.Center) { Text("🗑️") }
         Text(text = "⋮⋮", modifier = Modifier.padding(start = 2.dp))
     }
 }
