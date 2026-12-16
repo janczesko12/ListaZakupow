@@ -424,6 +424,62 @@ private fun parseFlyerDateRange(title: String): FlyerDateRange? {
 }
 
 
+private data class ProductOcrLine(
+    val bounds: Rect,
+    val cleanedText: String
+)
+
+private fun distanceToOcrLine(line: ProductOcrLine, x: Float, y: Float): Float {
+    val rect = line.bounds
+    val dx = max(max(rect.left.toFloat() - x, 0f), x - rect.right.toFloat())
+    val dy = max(max(rect.top.toFloat() - y, 0f), y - rect.bottom.toFloat())
+    return sqrt(dx * dx + dy * dy)
+}
+
+/**
+ * Łączy wyłącznie fragmenty tekstu, które wyglądają na ten sam podpis produktu:
+ * krótkie fragmenty w jednym wierszu albo kolejne linie o podobnym wyrównaniu.
+ * Luźniejsze sąsiedztwo z innej kolumny nie wystarcza do połączenia.
+ */
+private fun areOcrLinesFromSameProduct(
+    first: ProductOcrLine,
+    second: ProductOcrLine,
+    imageWidth: Int,
+    imageHeight: Int
+): Boolean {
+    val a = first.bounds
+    val b = second.bounds
+    val minHeight = minOf(a.height(), b.height()).coerceAtLeast(1)
+
+    val horizontalOverlap = max(0, minOf(a.right, b.right) - maxOf(a.left, b.left))
+    val verticalOverlap = max(0, minOf(a.bottom, b.bottom) - maxOf(a.top, b.top))
+    val horizontalOverlapRatio = horizontalOverlap.toFloat() /
+        minOf(a.width(), b.width()).coerceAtLeast(1).toFloat()
+    val verticalOverlapRatio = verticalOverlap.toFloat() /
+        minOf(a.height(), b.height()).coerceAtLeast(1).toFloat()
+
+    val horizontalGap = max(
+        max(a.left - b.right, 0),
+        max(b.left - a.right, 0)
+    )
+    val verticalGap = max(
+        max(a.top - b.bottom, 0),
+        max(b.top - a.bottom, 0)
+    )
+
+    // Fragmenty tego samego wiersza tekstu: muszą leżeć blisko siebie.
+    if (verticalOverlapRatio >= 0.35f) {
+        return horizontalOverlapRatio >= 0.25f ||
+            horizontalGap <= max(minHeight * 1.1f, imageWidth * 0.008f)
+    }
+
+    // Kolejna linia nazwy: podobne wyrównanie i bardzo mała przerwa pionowa.
+    val aligned = horizontalOverlapRatio >= 0.30f ||
+        kotlin.math.abs(a.left - b.left) <= imageWidth * 0.025f
+    val maxLineGap = max(minHeight * 0.85f, imageHeight * 0.006f)
+    return aligned && verticalGap <= maxLineGap
+}
+
 private suspend fun recognizeProductAt(
     context: Context,
     imageUrl: String,
@@ -460,7 +516,7 @@ private suspend fun recognizeProductAt(
         recognizer.close()
     }
 
-    // Map touch coordinates through ContentScale.Fit, including empty margins around a page thumbnail.
+    // Przeliczenie punktu dotknięcia na piksele oryginalnej strony (ContentScale.Fit).
     val scale = minOf(viewWidth / bitmap.width.toFloat(), viewHeight / bitmap.height.toFloat())
     val renderedWidth = bitmap.width * scale
     val renderedHeight = bitmap.height * scale
@@ -469,54 +525,92 @@ private suspend fun recognizeProductAt(
     val imageX = touchX - imageLeft
     val imageY = touchY - imageTop
     if (imageX !in 0f..renderedWidth || imageY !in 0f..renderedHeight) return null
+
     val x = (imageX / renderedWidth * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
     val y = (imageY / renderedHeight * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
-    val lines = recognizedText.textBlocks.flatMap { it.lines }
-    val lineAtTouch = lines.firstOrNull { it.boundingBox?.contains(x, y) == true }
 
-    val selectedLine = lineAtTouch ?: lines.minByOrNull { line ->
-        val rect = line.boundingBox ?: return@minByOrNull Float.MAX_VALUE
-        val dx = max(max(rect.left - x, 0), x - rect.right).toFloat()
-        val dy = max(max(rect.top - y, 0), y - rect.bottom).toFloat()
-        dx * dx + dy * dy
-    } ?: return null
+    // Odrzucamy ceny, same liczby i krótkie etykiety promocyjne już przed wyborem
+    // najbliższego podpisu — dzięki temu cena nie wygrywa z nazwą produktu.
+    val ignoredLabels = setOf(
+        "nowość", "nowosc", "promocja", "rabat", "bestseller",
+        "hit", "hit cenowy", "super cena", "taniej", "gratis"
+    )
+    val lines = recognizedText.textBlocks
+        .flatMap { it.lines }
+        .mapNotNull { line ->
+            val bounds = line.boundingBox ?: return@mapNotNull null
+            val cleaned = cleanRecognizedProductName(line.text)
+            val normalized = cleaned.lowercase().trim()
+            if (cleaned.length < 3 ||
+                cleaned.none { it.isLetter() } ||
+                normalized in ignoredLabels
+            ) {
+                null
+            } else {
+                ProductOcrLine(Rect(bounds), cleaned)
+            }
+        }
 
-    val rect = selectedLine.boundingBox ?: return null
-    if (lineAtTouch == null) {
-        val dx = max(max(rect.left - x, 0), x - rect.right).toFloat()
-        val dy = max(max(rect.top - y, 0), y - rect.bottom).toFloat()
-        val maxDistance = max(bitmap.width, bitmap.height) * 0.10f
-        if (sqrt(dx * dx + dy * dy) > maxDistance) return null
+    if (lines.isEmpty()) return null
+
+    // Podział na lokalne grupy tekstu zamiast pobierania wszystkich linii z jednego
+    // bloku ML Kit. Jeden blok może zawierać opisy kilku produktów obok siebie.
+    val clusters = mutableListOf<MutableList<ProductOcrLine>>()
+    lines.sortedWith(compareBy<ProductOcrLine> { it.bounds.top }.thenBy { it.bounds.left })
+        .forEach { line ->
+            val matchingClusters = clusters.indices.filter { index ->
+                clusters[index].any { existing ->
+                    areOcrLinesFromSameProduct(existing, line, bitmap.width, bitmap.height)
+                }
+            }
+
+            if (matchingClusters.isEmpty()) {
+                clusters += mutableListOf(line)
+            } else {
+                val targetIndex = matchingClusters.first()
+                clusters[targetIndex] += line
+                matchingClusters.drop(1).sortedDescending().forEach { otherIndex ->
+                    clusters[targetIndex].addAll(clusters.removeAt(otherIndex))
+                }
+            }
+        }
+
+    data class RankedCluster(
+        val lines: List<ProductOcrLine>,
+        val distance: Float,
+        val containsTouch: Boolean
+    )
+
+    val rankedClusters = clusters.map { cluster ->
+        val distance = cluster.minOf { distanceToOcrLine(it, x.toFloat(), y.toFloat()) }
+        val containsTouch = cluster.any { it.bounds.contains(x, y) }
+        RankedCluster(cluster, distance, containsTouch)
+    }.sortedBy { it.distance }
+
+    val best = rankedClusters.firstOrNull() ?: return null
+
+    // Dotknięcie musi być blisko napisu produktu. Gdy palec wypada pomiędzy
+    // dwoma różnymi podpisami w podobnej odległości, nie zgadujemy.
+    val maxDistance = max(bitmap.width, bitmap.height) * 0.12f
+    if (!best.containsTouch && best.distance > maxDistance) return null
+
+    val ambiguityMargin = max(bitmap.width, bitmap.height) * 0.018f
+    val secondBest = rankedClusters.getOrNull(1)
+    if (!best.containsTouch &&
+        secondBest != null &&
+        secondBest.distance - best.distance < ambiguityMargin
+    ) {
+        return null
     }
 
-    // ML Kit often splits a product title into two or three nearby lines.
-    // Use only lines from the same text block and close to the tapped line,
-    // so we can rebuild a title without accidentally reading the next advert.
-    val selectedBlock = recognizedText.textBlocks.firstOrNull { selectedLine in it.lines }
-    val lineHeight = max(rect.height(), 1)
-    val maxVerticalGap = max(lineHeight * 2.4f, bitmap.height * 0.035f)
-    val relatedLines = selectedBlock?.lines.orEmpty()
-        .filter { line ->
-            val box = line.boundingBox ?: return@filter false
-            val verticalGap = max(
-                max(rect.top - box.bottom, 0),
-                max(box.top - rect.bottom, 0)
-            ).toFloat()
-            val horizontalGap = max(
-                max(rect.left - box.right, 0),
-                max(box.left - rect.right, 0)
-            ).toFloat()
-            line == selectedLine ||
-                (verticalGap <= maxVerticalGap && horizontalGap <= bitmap.width * 0.18f)
-        }
-        .sortedBy { it.boundingBox?.top ?: Int.MAX_VALUE }
-        .take(4)
+    // Tylko ciasno połączone linie wybranego podpisu, posortowane w kolejności czytania.
+    val titleText = best.lines
+        .sortedWith(compareBy<ProductOcrLine> { it.bounds.top }.thenBy { it.bounds.left })
+        .joinToString(" ") { it.cleanedText }
+        .replace(Regex("""\\s+"""), " ")
+        .trim()
 
-    val titleText = relatedLines
-        .joinToString(" ") { it.text }
-        .ifBlank { selectedLine.text }
-
-    return cleanRecognizedProductName(titleText)
+    return cleanRecognizedProductName(titleText).takeIf { it.isNotBlank() }
 }
 
 private fun cleanRecognizedProductName(raw: String): String {
@@ -734,7 +828,7 @@ fun BlixGazetkiScreen(
                 if (productName.isNullOrBlank()) {
                     Toast.makeText(
                         context,
-                        "Nie rozpoznano tekstu w tym miejscu. Przytrzymaj nazwę produktu.",
+                        "Nie udało się pewnie przypisać nazwy. Przytrzymaj sam produkt lub jego nazwę bliżej środka.",
                         Toast.LENGTH_SHORT
                     ).show()
                 } else {
@@ -1050,7 +1144,7 @@ fun BlixGazetkiScreen(
                 HorizontalDivider()
                 Text(
                     if (recognizingProduct) "Rozpoznaję nazwę produktu…"
-                    else "Przytrzymaj nazwę produktu na stronie, aby dodać ją do listy.",
+                    else "Przytrzymaj produkt na stronie, aby rozpoznać jego nazwę i dodać go do listy.",
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1251,7 +1345,7 @@ fun BlixGazetkiScreen(
                         }
                     }
                     Text(
-                        "Przesuń w lewo lub prawo, aby zmienić stronę. Przytrzymaj nazwę produktu, aby dodać ją do listy.",
+                        "Przesuń w lewo lub prawo, aby zmienić stronę. Przytrzymaj produkt, aby rozpoznać jego nazwę i dodać go do listy.",
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
