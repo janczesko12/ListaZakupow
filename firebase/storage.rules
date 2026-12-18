@@ -1,0 +1,21 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isActiveBetaTester() {
+      return request.auth != null
+        && firestore.exists(/databases/(default)/documents/betaTesters/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/betaTesters/$(request.auth.uid)).data.active == true;
+    }
+
+    match /beta/releases/{fileName} {
+      allow read: if isActiveBetaTester();
+      allow write: if false;
+    }
+
+    // Domyślna blokada pozostałych ścieżek w tym bucket.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

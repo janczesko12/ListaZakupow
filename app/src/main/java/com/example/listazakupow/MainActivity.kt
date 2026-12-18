@@ -97,7 +97,13 @@ import kotlin.time.Duration.Companion.milliseconds
 
 private const val UPDATE_PREFS = "lista_zakupow_updates"
 private const val KEY_LAST_UPDATE_CHECK = "last_update_check"
+private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
 private const val UPDATE_CHECK_INTERVAL = 24L * 60L * 60L * 1000L
+
+private val APP_CHANGELOG = listOf(
+    "Produkty zaznaczysz bezpośrednio checkboxem na ich karcie — bez osobnego przycisku obok wyszukiwarki.",
+    "Przy zaznaczonych produktach możesz je masowo skreślić, przywrócić albo usunąć."
+)
 private const val CHANNEL_UPDATES = "updates"
 private const val CHANNEL_ACTIVITY = "list_activity"
 private const val INVITE_VALIDITY_MS = 24L * 60L * 60L * 1000L
@@ -228,12 +234,24 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var upd by remember { mutableStateOf<GitHubRelease?>(null) }
+            var showChangelog by remember { mutableStateOf(false) }
             val ctx = LocalContext.current
             LaunchedEffect(Unit) {
-                val last = ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_UPDATE_CHECK, 0L)
-                if (System.currentTimeMillis() - last >= UPDATE_CHECK_INTERVAL) {
-                    ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).edit { putLong(KEY_LAST_UPDATE_CHECK, System.currentTimeMillis()) }
-                    checkGitHubLatestRelease { r -> if (r != null && isReleaseNewer(r)) { upd = r; NotificationHelper.showUpdateNotification(ctx, r.versionName) } }
+                val updatePrefs = ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
+                val previousVersion = updatePrefs.getInt(KEY_LAST_SEEN_VERSION_CODE, 0)
+                val currentVersion = BuildConfig.VERSION_CODE
+                if (previousVersion > 0 && currentVersion > previousVersion) {
+                    showChangelog = true
+                } else if (previousVersion == 0 || currentVersion > previousVersion) {
+                    updatePrefs.edit { putInt(KEY_LAST_SEEN_VERSION_CODE, currentVersion) }
+                }
+                // TEST korzysta z prywatnego kanału Firebase; GitHub latest jest tylko dla PUBLIC.
+                if (!isBetaBuild()) {
+                    val last = ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_UPDATE_CHECK, 0L)
+                    if (System.currentTimeMillis() - last >= UPDATE_CHECK_INTERVAL) {
+                        ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).edit { putLong(KEY_LAST_UPDATE_CHECK, System.currentTimeMillis()) }
+                        checkGitHubLatestRelease { r -> if (r != null && isReleaseNewer(r)) { upd = r; NotificationHelper.showUpdateNotification(ctx, r.versionName) } }
+                    }
                 }
             }
 
@@ -244,6 +262,37 @@ class MainActivity : ComponentActivity() {
             ListaZakupowTheme(darkTheme = isDark) {
                 Scaffold(modifier = Modifier.fillMaxSize().hapticTapFeedback(hap)) { p ->
                     LoginScreen(Modifier.padding(p), { thm = it }, { hap = it }, incomingInviteId) { incomingInviteId = null }
+                }
+                if (showChangelog) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).edit {
+                                putInt(KEY_LAST_SEEN_VERSION_CODE, BuildConfig.VERSION_CODE)
+                            }
+                            showChangelog = false
+                        },
+                        title = { Text("🎉 Co nowego w ListaZakupow?") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Wersja ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary)
+                                APP_CHANGELOG.forEach { item ->
+                                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("•", color = MaterialTheme.colorScheme.primary)
+                                        Text(item, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                ctx.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).edit {
+                                    putInt(KEY_LAST_SEEN_VERSION_CODE, BuildConfig.VERSION_CODE)
+                                }
+                                showChangelog = false
+                            }) { Text("ZROZUMIAŁEM") }
+                        }
+                    )
                 }
                 upd?.let { r ->
                     AlertDialog(onDismissRequest = { upd = null }, title = { Text("Aktualizacja") }, text = { Text("Dostępna nowa wersja: ${r.versionName}") },
@@ -287,6 +336,11 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
 
     var login by remember { mutableStateOf("") }; var pin by remember { mutableStateOf("") }
     var zalogowany by remember { mutableStateOf(auth.currentUser != null) }
+    val betaBuild = remember { isBetaBuild() }
+    var betaAccess by remember { mutableStateOf<Boolean?>(if (betaBuild) null else true) }
+    var betaAccessError by remember { mutableStateOf<String?>(null) }
+    var betaCheckNonce by remember { mutableIntStateOf(0) }
+    var betaUpdate by remember { mutableStateOf<BetaRelease?>(null) }
     var emailKonta by remember { mutableStateOf("") }; var imie by remember { mutableStateOf(prefs.getString("imie", "") ?: "") }
     val currentImie by rememberUpdatedState(imie)
 
@@ -298,6 +352,11 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
     var inviteOwnerName by remember { mutableStateOf("") }; var inviteLoading by remember { mutableStateOf(false) }; var inviteError by remember { mutableStateOf<String?>(null) }
 
     var pUsun by remember { mutableStateOf<Produkt?>(null) }; var pEdytuj by remember { mutableStateOf<Produkt?>(null) }; var pSklep by remember { mutableStateOf<Produkt?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedProductIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pokazDialogMasowegoUsuwania by remember { mutableStateOf(false) }
+    var masoweUsuwanieTrwa by remember { mutableStateOf(false) }
+    var masoweSkreslanieTrwa by remember { mutableStateOf(false) }
     var wybranaZakladka by remember { mutableIntStateOf(0) }
     var wybranySklep by remember { mutableStateOf<String?>(null) }
     var wybranaKategoria by remember { mutableStateOf("wszystkie") }
@@ -310,6 +369,7 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
     var przeciaganieSklepu by remember { mutableStateOf(false) }
     var pokazWyborListy by remember { mutableStateOf(false) }
     var nowyProduktDlaDialogu by remember { mutableStateOf("") }
+    var podgladGazetki by remember { mutableStateOf(false) }
 
     DisposableEffect(zalogowany) {
         val u = auth.currentUser
@@ -338,6 +398,46 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
             onDispose { reg.remove() }
         } else {
             onDispose {}
+        }
+    }
+
+    // Dostęp do wersji TEST jest sprawdzany po stronie serwera przy każdym logowaniu.
+    // Listener pomija cache, aby cofnięcie uprawnień zaczęło działać także bez restartu.
+    DisposableEffect(betaBuild, zalogowany, auth.currentUser?.uid, betaCheckNonce) {
+        val uid = auth.currentUser?.uid
+        if (betaBuild && zalogowany && uid != null) {
+            betaAccess = null
+            betaAccessError = null
+            val reg = db.collection("betaTesters").document(uid)
+                .addSnapshotListener(MetadataChanges.INCLUDE) { doc, error ->
+                    if (error != null) {
+                        betaAccess = false
+                        betaAccessError = error.localizedMessage ?: "Nie udało się sprawdzić uprawnień."
+                    } else if (doc != null && !doc.metadata.isFromCache) {
+                        betaAccess = doc.getBoolean("active") == true
+                        betaAccessError = null
+                    }
+                }
+            onDispose { reg.remove() }
+        } else {
+            betaAccess = if (betaBuild) null else true
+            betaAccessError = null
+            onDispose {}
+        }
+    }
+
+    // Aktualizacje TEST są sprawdzane dopiero po potwierdzeniu uprawnienia.
+    LaunchedEffect(betaBuild, betaAccess, auth.currentUser?.uid) {
+        val uid = auth.currentUser?.uid
+        if (betaBuild && zalogowany && betaAccess == true && uid != null) {
+            checkBetaLatestRelease { release ->
+                if (auth.currentUser?.uid == uid) {
+                    betaUpdate = release
+                    release?.let { NotificationHelper.showUpdateNotification(ctx, it.versionName) }
+                }
+            }
+        } else {
+            betaUpdate = null
         }
     }
 
@@ -510,6 +610,12 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
 
     LaunchedEffect(sklepy.toList(), przeciaganieSklepu) { if (!przeciaganieSklepu) { posortowaneSklepyLocal.clear(); posortowaneSklepyLocal.addAll(sklepy) } }
 
+    LaunchedEffect(lista.map { it.id }) {
+        val existingIds = lista.map { it.id }.toSet()
+        selectedProductIds = selectedProductIds.intersect(existingIds)
+        if (selectedProductIds.isEmpty()) selectionMode = false
+    }
+
     LaunchedEffect(lista.toList(), wybranaKategoria, wyszukiwanieProduktu, trybSortowania) {
         val fraza = wyszukiwanieProduktu.lowercase()
         val filtered = lista.filter { (wybranaKategoria == "wszystkie" || it.kategoria == wybranaKategoria) && it.nazwa.lowercase().contains(fraza) }
@@ -662,6 +768,42 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
         return
     }
 
+    // Wersja TEST nie udostępnia zawartości aplikacji kontom spoza listy beta.
+    if (betaBuild && zalogowany && betaAccess != true) {
+        Box(
+            modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("🔒", style = MaterialTheme.typography.displayMedium)
+                Text(
+                    if (betaAccess == null) "Sprawdzanie dostępu TEST…" else "To konto nie ma dostępu do wersji TEST.",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    betaAccessError ?: "Wersje testowe są dostępne wyłącznie dla kont dodanych przez administratora do listy betaTesters.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (betaAccess == null) {
+                    CircularProgressIndicator()
+                } else {
+                    Button(onClick = { betaCheckNonce++ }) { Text("SPRAWDŹ PONOWNIE") }
+                    OutlinedButton(onClick = {
+                        auth.signOut()
+                        zalogowany = false
+                        prefs.edit { clear() }
+                    }) { Text("WYLOGUJ") }
+                }
+            }
+        }
+        return
+    }
+
     Box(modifier.fillMaxSize()) {
         // Zawartość znajduje się pod dolnym paskiem.
         Box(
@@ -736,7 +878,7 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                     shape = RoundedCornerShape(16.dp),
                                     textStyle = MaterialTheme.typography.bodyMedium
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Button(
                                     onClick = { pokazDialogSortowania = true },
                                     modifier = Modifier.height(60.dp),
@@ -753,10 +895,110 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                 FilterButton("Wszystkie", wybranaKategoria == "wszystkie") { wybranaKategoria = "wszystkie" }
                                 sklepy.forEach { s -> FilterButton("${s.emoji} ${s.nazwa}", wybranaKategoria == s.id) { wybranaKategoria = s.id } }
                             }
+                            if (selectedProductIds.isNotEmpty()) {
+                                var selectionMenuExpanded by remember { mutableStateOf(false) }
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                        .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Zaznaczono: ${selectedProductIds.size}",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Box {
+                                        IconButton(onClick = { selectionMenuExpanded = true }) {
+                                            Text("⋮", style = MaterialTheme.typography.titleLarge)
+                                        }
+                                        DropdownMenu(
+                                            expanded = selectionMenuExpanded,
+                                            onDismissRequest = { selectionMenuExpanded = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    val selected = posortowanaListaLocal.filter { it.id in selectedProductIds }
+                                                    val restore = selected.isNotEmpty() && selected.all { it.kupione }
+                                                    Text("${if (restore) "Przywróć" else "Skreśl"} zaznaczone (${selectedProductIds.size})")
+                                                },
+                                                leadingIcon = {
+                                                    val selected = posortowanaListaLocal.filter { it.id in selectedProductIds }
+                                                    val restore = selected.isNotEmpty() && selected.all { it.kupione }
+                                                    Text(if (restore) "↩️" else "✓")
+                                                },
+                                                enabled = !masoweSkreslanieTrwa,
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    val selected = posortowanaListaLocal.filter { it.id in selectedProductIds }
+                                                    val markBought = selected.isNotEmpty() && !selected.all { it.kupione }
+                                                    val ids = selected.map { it.id }
+                                                    if (ids.isNotEmpty() && !masoweSkreslanieTrwa) {
+                                                        masoweSkreslanieTrwa = true
+                                                        setProductsBoughtInBatches(ids, markBought, onSuccess = {
+                                                            masoweSkreslanieTrwa = false
+                                                            Toast.makeText(ctx, if (markBought) "Skreślono ${ids.size} produktów" else "Przywrócono ${ids.size} produktów", Toast.LENGTH_SHORT).show()
+                                                        }, onFailure = { error ->
+                                                            masoweSkreslanieTrwa = false
+                                                            Toast.makeText(ctx, "Nie udało się zmienić produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
+                                                        })
+                                                    }
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Usuń zaznaczone (${selectedProductIds.size})") },
+                                                leadingIcon = { Text("🗑️") },
+                                                enabled = !masoweUsuwanieTrwa,
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    pokazDialogMasowegoUsuwania = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Zaznacz wszystkie") },
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    selectedProductIds = posortowanaListaLocal.map { it.id }.toSet()
+                                                    selectionMode = selectedProductIds.isNotEmpty()
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Odznacz wszystkie") },
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    selectedProductIds = emptySet()
+                                                    selectionMode = false
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Zakończ zaznaczanie") },
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    selectedProductIds = emptySet()
+                                                    selectionMode = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Box(modifier = Modifier.weight(1f)) {
                             if(posortowanaListaLocal.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.BottomCenter) { EmptyShoppingImage() }
-                            else ProductDragList(posortowanaListaLocal, trybSortowania == "reczna", { f, t -> val itm = posortowanaListaLocal.removeAt(f); posortowanaListaLocal.add(t, itm) }, { zapiszNowaKolejnosc(posortowanaListaLocal) }, { p, c -> db.collection("shoppingLists").document(p.id).update(mapOf("kupione" to c, "kupioneOd" to if(c) System.currentTimeMillis() else 0L)) }, { pUsun = it }, { pEdytuj = it }, sklepy, { pSklep = it })
+                            else ProductDragList(
+                                posortowanaListaLocal, trybSortowania == "reczna",
+                                { f, t -> val itm = posortowanaListaLocal.removeAt(f); posortowanaListaLocal.add(t, itm) },
+                                { zapiszNowaKolejnosc(posortowanaListaLocal) },
+                                { p, c -> db.collection("shoppingLists").document(p.id).update(mapOf("kupione" to c, "kupioneOd" to if(c) System.currentTimeMillis() else 0L)) },
+                                { pUsun = it }, { pEdytuj = it }, sklepy, { pSklep = it },
+                                selectionMode = selectionMode,
+                                selectedProductIds = selectedProductIds,
+                                onSelectionChange = { id, checked ->
+                                    selectedProductIds = if (checked) selectedProductIds + id else selectedProductIds - id
+                                    selectionMode = selectedProductIds.isNotEmpty()
+                                }
+                            )
                         }
                     }
                     1 -> if(wybranySklep == null) SklepyScreen(posortowaneSklepyLocal, { wybranySklep = it }, { pDodajSklep = true }, { sEdytuj = it }, { sUsun = it }, { przeciaganieSklepu = true }, { przeciaganieSklepu = false; zapiszNowaKolejnoscSklepow(posortowaneSklepyLocal) }, { f, t -> val itm = posortowaneSklepyLocal.removeAt(f); posortowaneSklepyLocal.add(t, itm) })
@@ -769,6 +1011,14 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                         { pokazWspoldzielenie = true },
                         { auth.signOut(); zalogowany = false; prefs.edit { clear() } },
                         onSortChanged = { trybSortowania = it }
+                    )
+                    3 -> BlixGazetkiScreen(
+                        imie = imie,
+                        sklepyListy = sklepy,
+                        onViewerVisibilityChanged = { podgladGazetki = it },
+                        onAddProduct = { nazwa, kategoria ->
+                            dodajProduktDoListy(ctx, nazwa, imie, kategoria)
+                        }
                     )
                 }
             }        }
@@ -836,7 +1086,34 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                 confirmButton = { TextButton(onClick = { db.collection("shoppingLists").document(p.id).delete(); pUsun = null }) { Text("USUŃ", color = Color.Red) } },
                 dismissButton = { TextButton(onClick = { pUsun = null }) { Text("ANULUJ") } })
         }
-
+        if (pokazDialogMasowegoUsuwania) {
+            AlertDialog(
+                onDismissRequest = { if (!masoweUsuwanieTrwa) pokazDialogMasowegoUsuwania = false },
+                title = { Text("Usuń zaznaczone produkty") },
+                text = { Text("Czy na pewno usunąć ${selectedProductIds.size} zaznaczonych produktów? Tej operacji nie można cofnąć.") },
+                confirmButton = {
+                    TextButton(enabled = !masoweUsuwanieTrwa, onClick = {
+                        val ids = selectedProductIds.toList()
+                        if (ids.isNotEmpty()) {
+                            masoweUsuwanieTrwa = true
+                            deleteProductsInBatches(ids, onSuccess = {
+                                masoweUsuwanieTrwa = false
+                                pokazDialogMasowegoUsuwania = false
+                                selectedProductIds = emptySet()
+                                selectionMode = false
+                                Toast.makeText(ctx, "Usunięto ${ids.size} produktów", Toast.LENGTH_SHORT).show()
+                            }, onFailure = { error ->
+                                masoweUsuwanieTrwa = false
+                                Toast.makeText(ctx, "Nie udało się usunąć produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
+                            })
+                        }
+                    }) { Text(if (masoweUsuwanieTrwa) "USUWANIE…" else "USUŃ", color = Color.Red) }
+                },
+                dismissButton = {
+                    TextButton(enabled = !masoweUsuwanieTrwa, onClick = { pokazDialogMasowegoUsuwania = false }) { Text("ANULUJ") }
+                }
+            )
+        }
         if (pokazWspoldzielenie) UdostepnijListeDialog(auth.currentUser?.uid ?: "", imie, { pokazWspoldzielenie = false }, { pokazWspoldzielenie = false })
         if (pokazZaproszenie) PotwierdzZaproszenieDialog(
             inviteId,
@@ -855,18 +1132,45 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
         )
         if (pokazDialogSortowania) ChoiceDialog("Sortowanie", listOf("reczna" to "Ręczna", "az" to "A-Z", "za" to "Z-A", "dokupienia" to "Do kupienia", "kupione" to "Kupione"), trybSortowania, { trybSortowania = it; pokazDialogSortowania = false }, { pokazDialogSortowania = false })
 
-        Card(
+        if (!podgladGazetki) Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
                 .align(Alignment.BottomCenter)
-                .offset(y = 10.dp)
+                .offset(y = (-4).dp)
                 .zIndex(10f), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth().padding(8.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                 DolnaNawigacjaItem("🛒", "Lista", wybranaZakladka == 0) { wybranaZakladka = 0 }
                 DolnaNawigacjaItem("🏪", "Sklepy", wybranaZakladka == 1) { wybranaZakladka = 1 }
+                DolnaNawigacjaItem("📰", "Gazetki", wybranaZakladka == 3) { wybranaZakladka = 3 }
                 DolnaNawigacjaItem("⚙️", "Ustawienia", wybranaZakladka == 2) { wybranaZakladka = 2 }
             }
+        }
+    }
+
+    if (betaBuild && betaAccess == true) {
+        betaUpdate?.let { release ->
+            AlertDialog(
+                onDismissRequest = { betaUpdate = null },
+                title = { Text("Aktualizacja TEST") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Dostępna jest nowa wersja testowa.")
+                        Text("Obecna: ${BuildConfig.VERSION_NAME}")
+                        Text("Nowa: ${release.versionName}")
+                        Text("Pobieranie jest chronione kontem testera.")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        betaUpdate = null
+                        installBetaRelease(ctx, release)
+                    }) { Text("POBIERZ I ZAINSTALUJ") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { betaUpdate = null }) { Text("PÓŹNIEJ") }
+                }
+            )
         }
     }
 }
@@ -880,7 +1184,13 @@ fun RowScope.DolnaNawigacjaItem(icon: String, label: String, selected: Boolean, 
 }
 
 @Composable
-fun ProductDragList(produkty: List<Produkt>, canDrag: Boolean = true, onMove: (Int, Int) -> Unit, onDragEnd: () -> Unit, onToggle: (Produkt, Boolean) -> Unit, onDelete: (Produkt) -> Unit, onEdit: (Produkt) -> Unit, sklepy: List<Sklep>, onAssign: (Produkt) -> Unit) {
+fun ProductDragList(
+    produkty: List<Produkt>, canDrag: Boolean = true, onMove: (Int, Int) -> Unit, onDragEnd: () -> Unit,
+    onToggle: (Produkt, Boolean) -> Unit, onDelete: (Produkt) -> Unit, onEdit: (Produkt) -> Unit,
+    sklepy: List<Sklep>, onAssign: (Produkt) -> Unit,
+    selectionMode: Boolean = false, selectedProductIds: Set<String> = emptySet(),
+    onSelectionChange: (String, Boolean) -> Unit = { _, _ -> }
+) {
     val state = rememberLazyListState()
     var dragged by remember { mutableStateOf<Produkt?>(null) }
     var curIdx by remember { mutableStateOf<Int?>(null) }
@@ -902,7 +1212,7 @@ fun ProductDragList(produkty: List<Produkt>, canDrag: Boolean = true, onMove: (I
         LazyColumn(Modifier.fillMaxSize(), state, userScrollEnabled = dragged == null) {
             items(produkty, { it.id }) { p ->
                 Card(Modifier.fillMaxWidth().padding(bottom = 8.dp).graphicsLayer { alpha = if(p == dragged) 0f else 1f }.then(
-                    if (canDrag) Modifier.pointerInput(p.id) {
+                    if (canDrag && !selectionMode) Modifier.pointerInput(p.id) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { o -> val i = produkty.indexOf(p); if(i >= 0) { val v = state.layoutInfo.visibleItemsInfo.find { it.key == p.id }; if(v != null) { offY = o.y; viewY = v.offset + o.y; curIdx = i; dragged = p } } },
                             onDrag = { c, d -> c.consume(); viewY += d.y; scroll = if(viewY < 100) -15f else if(viewY > 800) 15f else 0f; checkSwap() },
@@ -910,7 +1220,12 @@ fun ProductDragList(produkty: List<Produkt>, canDrag: Boolean = true, onMove: (I
                             onDragCancel = { dragged = null; curIdx = null; scroll = 0f }
                         )
                     } else Modifier
-                )) { ProductCardContent(p, onToggle, onDelete, onEdit, sklepy.find { it.id == p.kategoria }?.nazwa, onAssign) }
+                )) {
+                    ProductCardContent(
+                        p, onToggle, onDelete, onEdit, sklepy.find { it.id == p.kategoria }?.nazwa, onAssign,
+                        selectionMode, p.id in selectedProductIds, { product, checked -> onSelectionChange(product.id, checked) }
+                    )
+                }
             }
         }
         if(dragged != null) Card(Modifier.fillMaxWidth().offset { IntOffset(0, (viewY - offY).roundToInt()) }.scale(1.05f)) { ProductCardContent(dragged!!, onToggle, onDelete, onEdit, sklepy.find { it.id == dragged!!.kategoria }?.nazwa) }
@@ -953,23 +1268,161 @@ fun SklepyScreen(sklepy: List<Sklep>, onClick: (String) -> Unit, onAdd: () -> Un
 fun ListaSklepuScreen(id: String, s: Sklep?, lista: List<Produkt>, imie: String, onBack: () -> Unit, onDelete: (Produkt) -> Unit, onEdit: (Produkt) -> Unit, onAssign: (Produkt) -> Unit) {
     val ctx = LocalContext.current
     val prods = lista.filter { it.kategoria == id }
+    var selectionMode by remember(id) { mutableStateOf(false) }
+    var selectedIds by remember(id) { mutableStateOf<Set<String>>(emptySet()) }
+    var bulkMarkRunning by remember(id) { mutableStateOf(false) }
+    var showBulkDeleteDialog by remember(id) { mutableStateOf(false) }
+    var bulkDeleteRunning by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(prods.map { it.id }) {
+        selectedIds = selectedIds.intersect(prods.map { it.id }.toSet())
+        if (selectedIds.isEmpty()) selectionMode = false
+    }
     Column(Modifier.fillMaxSize().padding(24.dp).padding(bottom = 8.dp)) {
         TextButton(onClick = onBack) { Text("← Wróć") }
         Text(s?.nazwa ?: id, style = MaterialTheme.typography.headlineSmall)
+        if (selectedIds.isNotEmpty()) {
+            var selectionMenuExpanded by remember { mutableStateOf(false) }
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Zaznaczono: ${selectedIds.size}",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Box {
+                    IconButton(onClick = { selectionMenuExpanded = true }) {
+                        Text("⋮", style = MaterialTheme.typography.titleLarge)
+                    }
+                    DropdownMenu(expanded = selectionMenuExpanded, onDismissRequest = { selectionMenuExpanded = false }) {
+                        DropdownMenuItem(
+                            text = {
+                                val selected = prods.filter { it.id in selectedIds }
+                                val restore = selected.isNotEmpty() && selected.all { it.kupione }
+                                Text("${if (restore) "Przywróć" else "Skreśl"} zaznaczone (${selectedIds.size})")
+                            },
+                            leadingIcon = {
+                                val selected = prods.filter { it.id in selectedIds }
+                                val restore = selected.isNotEmpty() && selected.all { it.kupione }
+                                Text(if (restore) "↩️" else "✓")
+                            },
+                            enabled = !bulkMarkRunning,
+                            onClick = {
+                                selectionMenuExpanded = false
+                                val selected = prods.filter { it.id in selectedIds }
+                                val markBought = selected.isNotEmpty() && !selected.all { it.kupione }
+                                val ids = selected.map { it.id }
+                                if (ids.isNotEmpty() && !bulkMarkRunning) {
+                                    bulkMarkRunning = true
+                                    setProductsBoughtInBatches(ids, markBought, onSuccess = {
+                                        bulkMarkRunning = false
+                                        Toast.makeText(ctx, if (markBought) "Skreślono ${ids.size} produktów" else "Przywrócono ${ids.size} produktów", Toast.LENGTH_SHORT).show()
+                                    }, onFailure = { error ->
+                                        bulkMarkRunning = false
+                                        Toast.makeText(ctx, "Nie udało się zmienić produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
+                                    })
+                                }
+                            }
+                        )
+                                            DropdownMenuItem(
+                                                text = { Text("Usuń zaznaczone (${selectedIds.size})") },
+                                                leadingIcon = { Text("🗑️") },
+                                                enabled = !bulkDeleteRunning,
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    showBulkDeleteDialog = true
+                                                }
+                                            )
+                        DropdownMenuItem(
+                            text = { Text("Zaznacz wszystkie") },
+                            onClick = {
+                                selectionMenuExpanded = false
+                                selectedIds = prods.map { it.id }.toSet()
+                                selectionMode = selectedIds.isNotEmpty()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Odznacz wszystkie") },
+                            onClick = { selectionMenuExpanded = false; selectedIds = emptySet(); selectionMode = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Zakończ zaznaczanie") },
+                            onClick = { selectionMenuExpanded = false; selectedIds = emptySet(); selectionMode = false }
+                        )
+                    }
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             var n by remember { mutableStateOf("") }
             OutlinedTextField(value = n, onValueChange = { n = it }, label = { Text("Produkt") }, modifier = Modifier.weight(1f))
             Button(onClick = { if(n.isNotBlank()) { dodajProduktDoListy(ctx, n, imie, id); n = "" } }) { Text("+") }
         }
         LazyColumn(Modifier.weight(1f).padding(top = 16.dp)) {
-            items(prods, { it.id }) { p -> Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) { ProductCardContent(p, { prod, c -> FirebaseFirestore.getInstance().collection("shoppingLists").document(prod.id).update("kupione", c, "kupioneOd", if(c) System.currentTimeMillis() else 0L) }, onDelete, onEdit, s?.nazwa, onAssign) } }
+            items(prods, { it.id }) { p ->
+                Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    ProductCardContent(
+                        p,
+                        { prod, c -> FirebaseFirestore.getInstance().collection("shoppingLists").document(prod.id).update("kupione", c, "kupioneOd", if(c) System.currentTimeMillis() else 0L) },
+                        onDelete, onEdit, s?.nazwa, onAssign,
+                        true, p.id in selectedIds,
+                        { product, checked ->
+                            selectedIds = if (checked) selectedIds + product.id else selectedIds - product.id
+                            selectionMode = selectedIds.isNotEmpty()
+                        }
+                    )
+                }
+            }
         }
     }
+    if (showBulkDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!bulkDeleteRunning) showBulkDeleteDialog = false },
+            title = { Text("Usuń zaznaczone produkty") },
+            text = { Text("Czy na pewno usunąć ${selectedIds.size} zaznaczonych produktów? Tej operacji nie można cofnąć.") },
+            confirmButton = {
+                TextButton(enabled = !bulkDeleteRunning, onClick = {
+                    val ids = selectedIds.toList()
+                    if (ids.isNotEmpty()) {
+                        bulkDeleteRunning = true
+                        deleteProductsInBatches(ids, onSuccess = {
+                            bulkDeleteRunning = false
+                            showBulkDeleteDialog = false
+                            selectedIds = emptySet()
+                            selectionMode = false
+                            Toast.makeText(ctx, "Usunięto ${ids.size} produktów", Toast.LENGTH_SHORT).show()
+                        }, onFailure = { error ->
+                            bulkDeleteRunning = false
+                            Toast.makeText(ctx, "Nie udało się usunąć produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
+                        })
+                    }
+                }) { Text(if (bulkDeleteRunning) "USUWANIE…" else "USUŃ", color = Color.Red) }
+            },
+            dismissButton = {
+                TextButton(enabled = !bulkDeleteRunning, onClick = { showBulkDeleteDialog = false }) { Text("ANULUJ") }
+            }
+        )
+    }
+
 }
 
 @Composable
-fun ProductCardContent(p: Produkt, onToggle: (Produkt, Boolean) -> Unit, onDelete: (Produkt) -> Unit, onEdit: (Produkt) -> Unit, shopName: String? = null, onAssign: ((Produkt) -> Unit)? = null) {
+fun ProductCardContent(
+    p: Produkt, onToggle: (Produkt, Boolean) -> Unit, onDelete: (Produkt) -> Unit,
+    onEdit: (Produkt) -> Unit, shopName: String? = null, onAssign: ((Produkt) -> Unit)? = null,
+    selectionMode: Boolean = false, selected: Boolean = false,
+    onSelectionChange: ((Produkt, Boolean) -> Unit)? = null
+) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(
+            modifier = Modifier.scale(0.78f),
+            checked = selected,
+            onCheckedChange = { onSelectionChange?.invoke(p, it) }
+        )
         Checkbox(modifier = Modifier.scale(0.78f), checked = p.kupione, onCheckedChange = { onToggle(p, it) })
         Column(Modifier.weight(1f).padding(start = 4.dp, end = 4.dp)) {
             Text(p.nazwa, style = MaterialTheme.typography.bodyMedium, softWrap = true, maxLines = 4, textDecoration = if(p.kupione) TextDecoration.LineThrough else TextDecoration.None)
@@ -978,7 +1431,6 @@ fun ProductCardContent(p: Produkt, onToggle: (Produkt, Boolean) -> Unit, onDelet
         }
         onAssign?.let { IconButton(onClick = { it(p) }, modifier = Modifier.size(30.dp)) { Text("🏪", fontSize = 15.sp) } }
         Box(modifier = Modifier.size(36.dp).clickable { onEdit(p) }, contentAlignment = Alignment.Center) { Text("✏️") }
-        Box(modifier = Modifier.size(36.dp).clickable { onDelete(p) }, contentAlignment = Alignment.Center) { Text("🗑️") }
         Text(text = "⋮⋮", modifier = Modifier.padding(start = 2.dp))
     }
 }
@@ -1162,6 +1614,8 @@ fun UstawieniaScreen(currentEmail: String, onEmailChanged: (String) -> Unit, onT
     var komunikatEmail by remember { mutableStateOf<String?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<GitHubRelease?>(null) }
+    var checkingBetaUpdate by remember { mutableStateOf(false) }
+    var betaUpdateMessage by remember { mutableStateOf("Prywatny kanał aktualizacji") }
     val db = FirebaseFirestore.getInstance()
 
     fun saveBoolean(k: String, v: Boolean) = prefs.edit { putBoolean(k, v) }
@@ -1195,9 +1649,37 @@ fun UstawieniaScreen(currentEmail: String, onEmailChanged: (String) -> Unit, onT
             SettingsSwitchRow("Aktualizacje", "Nowe wersje", notifUpdates) { notifUpdates = it; saveBoolean(KEY_NOTIF_UPDATES, it) }
             HorizontalDivider(); SettingsSwitchRow("Aktywność", "Zmiany na liście", notifChanges) { notifChanges = it; saveBoolean(KEY_NOTIF_CHANGES, it) }
         }
+        if (isBetaBuild()) {
+            SettingsSectionTitle("🧪 Kanał TEST")
+            SettingsCard {
+                SettingsRow(
+                    "Pobierz aktualizację TEST",
+                    if (checkingBetaUpdate) "Sprawdzanie najnowszej wersji..." else betaUpdateMessage,
+                    if (checkingBetaUpdate) "…" else "⬇",
+                    enabled = !checkingBetaUpdate,
+                    onClick = {
+                        if (!checkingBetaUpdate) {
+                            checkingBetaUpdate = true
+                            betaUpdateMessage = "Łączenie z prywatnym kanałem..."
+                            checkBetaLatestRelease(allowSameVersion = true) { release ->
+                                checkingBetaUpdate = false
+                                if (release != null) {
+                                    betaUpdateMessage = "Pobieranie " + release.versionName + "..."
+                                    installBetaRelease(context, release)
+                                } else {
+                                    betaUpdateMessage = "Brak nowszej wersji TEST lub brak dostępu."
+                                    Toast.makeText(context, betaUpdateMessage, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+        }
         SettingsSectionTitle("📱 Dodatkowe")
         SettingsCard {
             SettingsSwitchRow("Wibracje", if(haptics)"Włączone" else "Wyłączone", haptics) { haptics = it; saveBoolean(KEY_HAPTICS, it); onHapticsChanged(it) }
+            HorizontalDivider(); SettingsRow("Changelog", "Zobacz, co nowego w aplikacji", "›", onClick = { dialog = "changelog" })
             HorizontalDivider(); SettingsRow("Informacje", "Wersja ${BuildConfig.VERSION_NAME}", "›", onClick = { dialog = "about" })
             HorizontalDivider(); SettingsRow("Aktualizacja", if(checkingUpdate) "Sprawdzanie..." else "Sprawdź wersję", "↻", onClick = {
             if(!checkingUpdate) {
@@ -1313,6 +1795,26 @@ fun UstawieniaScreen(currentEmail: String, onEmailChanged: (String) -> Unit, onT
                 }) { if (emailTrwa) CircularProgressIndicator(Modifier.size(18.dp)) else Text("ZAPISZ") }
             })
             "email_reset_info" -> AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Hasło") }, text = { Text("Wyloguj się i użyj opcji resetowania hasła.") }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("OK") } })
+            "changelog" -> AlertDialog(
+                onDismissRequest = { dialog = null },
+                title = { Text("🎉 Co nowego w ListaZakupow?") },
+                text = {
+                    Column(
+                        modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Wersja ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary)
+                        APP_CHANGELOG.forEach { item ->
+                            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("•", color = MaterialTheme.colorScheme.primary)
+                                Text(item, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { dialog = null }) { Text("ZAMKNIJ") } }
+            )
             "about" -> AlertDialog(onDismissRequest = { dialog = null }, title = { Text("O aplikacji") }, text = { Text("Wersja ${BuildConfig.VERSION_NAME}\nFirebase Firestore") }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("OK") } })
             "update_status" -> {
                 val isNew = updateInfo?.let { isReleaseNewer(it) } == true
@@ -1344,6 +1846,8 @@ fun UstawieniaScreen(currentEmail: String, onEmailChanged: (String) -> Unit, onT
             "manage_access" -> ZarzadzajDostepemDialog(FirebaseAuth.getInstance().currentUser?.uid ?: "", { dialog = null })
         }
     }
+
+
 }
 
 @Composable
@@ -1451,6 +1955,61 @@ fun dodajProduktDoListy(ctx: Context, nazwa: String, imie: String, kategoria: St
 fun zapiszNowaKolejnosc(prods: List<Produkt>) {
     val db = FirebaseFirestore.getInstance()
     prods.forEachIndexed { i, p -> db.collection("shoppingLists").document(p.id).update("kolejnosc", i.toLong()) }
+}
+
+private fun setProductsBoughtInBatches(
+    productIds: List<String>,
+    bought: Boolean,
+    onSuccess: () -> Unit,
+    onFailure: (Exception) -> Unit
+) {
+    val chunks = productIds.distinct().filter { it.isNotBlank() }.chunked(450)
+    if (chunks.isEmpty()) {
+        onSuccess()
+        return
+    }
+    val db = FirebaseFirestore.getInstance()
+    val boughtAt = if (bought) System.currentTimeMillis() else 0L
+    fun commitChunk(index: Int) {
+        val batch = db.batch()
+        chunks[index].forEach { id ->
+            batch.update(
+                db.collection("shoppingLists").document(id),
+                mapOf("kupione" to bought, "kupioneOd" to boughtAt)
+            )
+        }
+        batch.commit()
+            .addOnSuccessListener {
+                if (index + 1 < chunks.size) commitChunk(index + 1) else onSuccess()
+            }
+            .addOnFailureListener { error -> onFailure(error) }
+    }
+    commitChunk(0)
+}
+
+private fun deleteProductsInBatches(
+    productIds: List<String>,
+    onSuccess: () -> Unit,
+    onFailure: (Exception) -> Unit
+) {
+    val chunks = productIds.distinct().filter { it.isNotBlank() }.chunked(450)
+    if (chunks.isEmpty()) {
+        onSuccess()
+        return
+    }
+    val db = FirebaseFirestore.getInstance()
+    fun commitChunk(index: Int) {
+        val batch = db.batch()
+        chunks[index].forEach { id ->
+            batch.delete(db.collection("shoppingLists").document(id))
+        }
+        batch.commit()
+            .addOnSuccessListener {
+                if (index + 1 < chunks.size) commitChunk(index + 1) else onSuccess()
+            }
+            .addOnFailureListener { error -> onFailure(error) }
+    }
+    commitChunk(0)
 }
 
 fun zapiszNowaKolejnoscSklepow(sklepy: List<Sklep>) {

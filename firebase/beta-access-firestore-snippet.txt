@@ -1,0 +1,11 @@
+// Wklej wewnątrz istniejącego:
+// match /databases/{database}/documents {
+
+match /betaTesters/{uid} {
+  // Konto może odczytać wyłącznie swój dokument uprawnień.
+  allow get: if request.auth != null && request.auth.uid == uid;
+  allow list: if false;
+
+  // Nadawanie i odbieranie uprawnień wyłącznie z Firebase Console / Admin SDK.
+  allow create, update, delete: if false;
+}
