@@ -955,19 +955,11 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                                     pokazDialogMasowegoUsuwania = true
                                                 }
                                             )
-                                            DropdownMenuItem(
-                                                text = { Text("Usuń zaznaczone (${selectedIds.size})") },
-                                                leadingIcon = { Text("🗑️") },
-                                                enabled = !bulkDeleteRunning,
-                                                onClick = {
-                                                    selectionMenuExpanded = false
-                                                    showBulkDeleteDialog = true
-                                                }
-                                            )
 
                                                 onClick = {
                                                     selectionMenuExpanded = false
                                                     selectedProductIds = posortowanaListaLocal.map { it.id }.toSet()
+                                                    selectionMode = selectedProductIds.isNotEmpty()
                                                 }
                                             )
                                             DropdownMenuItem(
@@ -975,6 +967,7 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                                 onClick = {
                                                     selectionMenuExpanded = false
                                                     selectedProductIds = emptySet()
+                                                    selectionMode = false
                                                 }
                                             )
                                             DropdownMenuItem(
@@ -1334,16 +1327,26 @@ fun ListaSklepuScreen(id: String, s: Sklep?, lista: List<Produkt>, imie: String,
                                 }
                             }
                         )
+                                            DropdownMenuItem(
+                                                text = { Text("Usuń zaznaczone (${selectedIds.size})") },
+                                                leadingIcon = { Text("🗑️") },
+                                                enabled = !bulkDeleteRunning,
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    showBulkDeleteDialog = true
+                                                }
+                                            )
                         DropdownMenuItem(
                             text = { Text("Zaznacz wszystkie") },
                             onClick = {
                                 selectionMenuExpanded = false
                                 selectedIds = prods.map { it.id }.toSet()
+                                selectionMode = selectedIds.isNotEmpty()
                             }
                         )
                         DropdownMenuItem(
                             text = { Text("Odznacz wszystkie") },
-                            onClick = { selectionMenuExpanded = false; selectedIds = emptySet() }
+                            onClick = { selectionMenuExpanded = false; selectedIds = emptySet(); selectionMode = false }
                         )
                         DropdownMenuItem(
                             text = { Text("Zakończ zaznaczanie") },
@@ -1365,7 +1368,6 @@ fun ListaSklepuScreen(id: String, s: Sklep?, lista: List<Produkt>, imie: String,
                         p,
                         { prod, c -> FirebaseFirestore.getInstance().collection("shoppingLists").document(prod.id).update("kupione", c, "kupioneOd", if(c) System.currentTimeMillis() else 0L) },
                         onDelete, onEdit, s?.nazwa, onAssign,
-                        selectionMode, p.id in selectedIds,
                         true, p.id in selectedIds,
                         { product, checked ->
                             selectedIds = if (checked) selectedIds + product.id else selectedIds - product.id
