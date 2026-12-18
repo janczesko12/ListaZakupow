@@ -1628,6 +1628,7 @@ fun UstawieniaScreen(currentEmail: String, onEmailChanged: (String) -> Unit, onT
         SettingsSectionTitle("📱 Dodatkowe")
         SettingsCard {
             SettingsSwitchRow("Wibracje", if(haptics)"Włączone" else "Wyłączone", haptics) { haptics = it; saveBoolean(KEY_HAPTICS, it); onHapticsChanged(it) }
+            HorizontalDivider(); SettingsRow("Changelog", "Zobacz, co nowego w aplikacji", "›", onClick = { dialog = "changelog" })
             HorizontalDivider(); SettingsRow("Informacje", "Wersja ${BuildConfig.VERSION_NAME}", "›", onClick = { dialog = "about" })
             HorizontalDivider(); SettingsRow("Aktualizacja", if(checkingUpdate) "Sprawdzanie..." else "Sprawdź wersję", "↻", onClick = {
             if(!checkingUpdate) {
@@ -1743,6 +1744,26 @@ fun UstawieniaScreen(currentEmail: String, onEmailChanged: (String) -> Unit, onT
                 }) { if (emailTrwa) CircularProgressIndicator(Modifier.size(18.dp)) else Text("ZAPISZ") }
             })
             "email_reset_info" -> AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Hasło") }, text = { Text("Wyloguj się i użyj opcji resetowania hasła.") }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("OK") } })
+            "changelog" -> AlertDialog(
+                onDismissRequest = { dialog = null },
+                title = { Text("🎉 Co nowego w ListaZakupow?") },
+                text = {
+                    Column(
+                        modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Wersja ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary)
+                        APP_CHANGELOG.forEach { item ->
+                            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("•", color = MaterialTheme.colorScheme.primary)
+                                Text(item, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { dialog = null }) { Text("ZAMKNIJ") } }
+            )
             "about" -> AlertDialog(onDismissRequest = { dialog = null }, title = { Text("O aplikacji") }, text = { Text("Wersja ${BuildConfig.VERSION_NAME}\nFirebase Firestore") }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("OK") } })
             "update_status" -> {
                 val isNew = updateInfo?.let { isReleaseNewer(it) } == true
