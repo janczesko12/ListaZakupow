@@ -101,7 +101,8 @@ private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
 private const val UPDATE_CHECK_INTERVAL = 24L * 60L * 60L * 1000L
 
 private val APP_CHANGELOG = listOf(
-    "Masowe skreślanie produktów — zaznacz kilka pozycji i oznacz je jako kupione albo przywróć je na listę."
+    "Produkty zaznaczysz bezpośrednio checkboxem na ich karcie — bez osobnego przycisku obok wyszukiwarki.",
+    "Przy zaznaczonych produktach możesz je masowo skreślić, przywrócić albo usunąć."
 )
 private const val CHANNEL_UPDATES = "updates"
 private const val CHANNEL_ACTIVITY = "list_activity"
@@ -353,6 +354,8 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
     var pUsun by remember { mutableStateOf<Produkt?>(null) }; var pEdytuj by remember { mutableStateOf<Produkt?>(null) }; var pSklep by remember { mutableStateOf<Produkt?>(null) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedProductIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pokazDialogMasowegoUsuwania by remember { mutableStateOf(false) }
+    var masoweUsuwanieTrwa by remember { mutableStateOf(false) }
     var masoweSkreslanieTrwa by remember { mutableStateOf(false) }
     var wybranaZakladka by remember { mutableIntStateOf(0) }
     var wybranySklep by remember { mutableStateOf<String?>(null) }
@@ -876,16 +879,6 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                     textStyle = MaterialTheme.typography.bodyMedium
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                IconButton(
-                                    onClick = {
-                                        selectionMode = !selectionMode
-                                        selectedProductIds = emptySet()
-                                    },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Text(if (selectionMode) "✕" else "☑", style = MaterialTheme.typography.titleLarge,
-                                        color = MaterialTheme.colorScheme.primary)
-                                }
                                 Button(
                                     onClick = { pokazDialogSortowania = true },
                                     modifier = Modifier.height(60.dp),
@@ -902,7 +895,7 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                 FilterButton("Wszystkie", wybranaKategoria == "wszystkie") { wybranaKategoria = "wszystkie" }
                                 sklepy.forEach { s -> FilterButton("${s.emoji} ${s.nazwa}", wybranaKategoria == s.id) { wybranaKategoria = s.id } }
                             }
-                            if (selectionMode && selectedProductIds.isNotEmpty()) {
+                            if (selectedProductIds.isNotEmpty()) {
                                 var selectionMenuExpanded by remember { mutableStateOf(false) }
                                 Row(
                                     Modifier.fillMaxWidth().padding(vertical = 4.dp)
@@ -954,7 +947,24 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                                 }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Zaznacz wszystkie") },
+                                                text = { Text("Usuń zaznaczone (${selectedProductIds.size})") },
+                                                leadingIcon = { Text("🗑️") },
+                                                enabled = !masoweUsuwanieTrwa,
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    pokazDialogMasowegoUsuwania = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Usuń zaznaczone (${selectedIds.size})") },
+                                                leadingIcon = { Text("🗑️") },
+                                                enabled = !bulkDeleteRunning,
+                                                onClick = {
+                                                    selectionMenuExpanded = false
+                                                    showBulkDeleteDialog = true
+                                                }
+                                            )
+
                                                 onClick = {
                                                     selectionMenuExpanded = false
                                                     selectedProductIds = posortowanaListaLocal.map { it.id }.toSet()
@@ -992,6 +1002,7 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                 selectedProductIds = selectedProductIds,
                                 onSelectionChange = { id, checked ->
                                     selectedProductIds = if (checked) selectedProductIds + id else selectedProductIds - id
+                                    selectionMode = selectedProductIds.isNotEmpty()
                                 }
                             )
                         }
@@ -1080,6 +1091,34 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
             AlertDialog(onDismissRequest = { pUsun = null }, title = { Text("Usuń") }, text = { Text(p.nazwa) },
                 confirmButton = { TextButton(onClick = { db.collection("shoppingLists").document(p.id).delete(); pUsun = null }) { Text("USUŃ", color = Color.Red) } },
                 dismissButton = { TextButton(onClick = { pUsun = null }) { Text("ANULUJ") } })
+        }
+        if (pokazDialogMasowegoUsuwania) {
+            AlertDialog(
+                onDismissRequest = { if (!masoweUsuwanieTrwa) pokazDialogMasowegoUsuwania = false },
+                title = { Text("Usuń zaznaczone produkty") },
+                text = { Text("Czy na pewno usunąć ${selectedProductIds.size} zaznaczonych produktów? Tej operacji nie można cofnąć.") },
+                confirmButton = {
+                    TextButton(enabled = !masoweUsuwanieTrwa, onClick = {
+                        val ids = selectedProductIds.toList()
+                        if (ids.isNotEmpty()) {
+                            masoweUsuwanieTrwa = true
+                            deleteProductsInBatches(ids, onSuccess = {
+                                masoweUsuwanieTrwa = false
+                                pokazDialogMasowegoUsuwania = false
+                                selectedProductIds = emptySet()
+                                selectionMode = false
+                                Toast.makeText(ctx, "Usunięto ${ids.size} produktów", Toast.LENGTH_SHORT).show()
+                            }, onFailure = { error ->
+                                masoweUsuwanieTrwa = false
+                                Toast.makeText(ctx, "Nie udało się usunąć produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
+                            })
+                        }
+                    }) { Text(if (masoweUsuwanieTrwa) "USUWANIE…" else "USUŃ", color = Color.Red) }
+                },
+                dismissButton = {
+                    TextButton(enabled = !masoweUsuwanieTrwa, onClick = { pokazDialogMasowegoUsuwania = false }) { Text("ANULUJ") }
+                }
+            )
         }
         if (pokazWspoldzielenie) UdostepnijListeDialog(auth.currentUser?.uid ?: "", imie, { pokazWspoldzielenie = false }, { pokazWspoldzielenie = false })
         if (pokazZaproszenie) PotwierdzZaproszenieDialog(
@@ -1238,19 +1277,16 @@ fun ListaSklepuScreen(id: String, s: Sklep?, lista: List<Produkt>, imie: String,
     var selectionMode by remember(id) { mutableStateOf(false) }
     var selectedIds by remember(id) { mutableStateOf<Set<String>>(emptySet()) }
     var bulkMarkRunning by remember(id) { mutableStateOf(false) }
+    var showBulkDeleteDialog by remember(id) { mutableStateOf(false) }
+    var bulkDeleteRunning by remember(id) { mutableStateOf(false) }
     LaunchedEffect(prods.map { it.id }) {
         selectedIds = selectedIds.intersect(prods.map { it.id }.toSet())
         if (selectedIds.isEmpty()) selectionMode = false
     }
     Column(Modifier.fillMaxSize().padding(24.dp).padding(bottom = 8.dp)) {
         TextButton(onClick = onBack) { Text("← Wróć") }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(s?.nazwa ?: id, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            TextButton(onClick = { selectionMode = !selectionMode; selectedIds = emptySet() }) {
-                Text(if (selectionMode) "Anuluj" else "Zaznacz")
-            }
-        }
-        if (selectionMode && selectedIds.isNotEmpty()) {
+        Text(s?.nazwa ?: id, style = MaterialTheme.typography.headlineSmall)
+        if (selectedIds.isNotEmpty()) {
             var selectionMenuExpanded by remember { mutableStateOf(false) }
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp)
@@ -1330,11 +1366,43 @@ fun ListaSklepuScreen(id: String, s: Sklep?, lista: List<Produkt>, imie: String,
                         { prod, c -> FirebaseFirestore.getInstance().collection("shoppingLists").document(prod.id).update("kupione", c, "kupioneOd", if(c) System.currentTimeMillis() else 0L) },
                         onDelete, onEdit, s?.nazwa, onAssign,
                         selectionMode, p.id in selectedIds,
-                        { product, checked -> selectedIds = if (checked) selectedIds + product.id else selectedIds - product.id }
+                        true, p.id in selectedIds,
+                        { product, checked ->
+                            selectedIds = if (checked) selectedIds + product.id else selectedIds - product.id
+                            selectionMode = selectedIds.isNotEmpty()
+                        }
                     )
                 }
             }
         }
+    }
+    if (showBulkDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!bulkDeleteRunning) showBulkDeleteDialog = false },
+            title = { Text("Usuń zaznaczone produkty") },
+            text = { Text("Czy na pewno usunąć ${selectedIds.size} zaznaczonych produktów? Tej operacji nie można cofnąć.") },
+            confirmButton = {
+                TextButton(enabled = !bulkDeleteRunning, onClick = {
+                    val ids = selectedIds.toList()
+                    if (ids.isNotEmpty()) {
+                        bulkDeleteRunning = true
+                        deleteProductsInBatches(ids, onSuccess = {
+                            bulkDeleteRunning = false
+                            showBulkDeleteDialog = false
+                            selectedIds = emptySet()
+                            selectionMode = false
+                            Toast.makeText(ctx, "Usunięto ${ids.size} produktów", Toast.LENGTH_SHORT).show()
+                        }, onFailure = { error ->
+                            bulkDeleteRunning = false
+                            Toast.makeText(ctx, "Nie udało się usunąć produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
+                        })
+                    }
+                }) { Text(if (bulkDeleteRunning) "USUWANIE…" else "USUŃ", color = Color.Red) }
+            },
+            dismissButton = {
+                TextButton(enabled = !bulkDeleteRunning, onClick = { showBulkDeleteDialog = false }) { Text("ANULUJ") }
+            }
+        )
     }
 
 }
@@ -1347,13 +1415,11 @@ fun ProductCardContent(
     onSelectionChange: ((Produkt, Boolean) -> Unit)? = null
 ) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (selectionMode) {
-            Checkbox(
-                modifier = Modifier.scale(0.78f),
-                checked = selected,
-                onCheckedChange = { onSelectionChange?.invoke(p, it) }
-            )
-        }
+        Checkbox(
+            modifier = Modifier.scale(0.78f),
+            checked = selected,
+            onCheckedChange = { onSelectionChange?.invoke(p, it) }
+        )
         Checkbox(modifier = Modifier.scale(0.78f), checked = p.kupione, onCheckedChange = { onToggle(p, it) })
         Column(Modifier.weight(1f).padding(start = 4.dp, end = 4.dp)) {
             Text(p.nazwa, style = MaterialTheme.typography.bodyMedium, softWrap = true, maxLines = 4, textDecoration = if(p.kupione) TextDecoration.LineThrough else TextDecoration.None)
@@ -1908,6 +1974,31 @@ private fun setProductsBoughtInBatches(
                 db.collection("shoppingLists").document(id),
                 mapOf("kupione" to bought, "kupioneOd" to boughtAt)
             )
+        }
+        batch.commit()
+            .addOnSuccessListener {
+                if (index + 1 < chunks.size) commitChunk(index + 1) else onSuccess()
+            }
+            .addOnFailureListener { error -> onFailure(error) }
+    }
+    commitChunk(0)
+}
+
+private fun deleteProductsInBatches(
+    productIds: List<String>,
+    onSuccess: () -> Unit,
+    onFailure: (Exception) -> Unit
+) {
+    val chunks = productIds.distinct().filter { it.isNotBlank() }.chunked(450)
+    if (chunks.isEmpty()) {
+        onSuccess()
+        return
+    }
+    val db = FirebaseFirestore.getInstance()
+    fun commitChunk(index: Int) {
+        val batch = db.batch()
+        chunks[index].forEach { id ->
+            batch.delete(db.collection("shoppingLists").document(id))
         }
         batch.commit()
             .addOnSuccessListener {
