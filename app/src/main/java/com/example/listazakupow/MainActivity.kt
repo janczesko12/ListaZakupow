@@ -955,7 +955,8 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                                     pokazDialogMasowegoUsuwania = true
                                                 }
                                             )
-
+                                            DropdownMenuItem(
+                                                text = { Text("Zaznacz wszystkie") },
                                                 onClick = {
                                                     selectionMenuExpanded = false
                                                     selectedProductIds = posortowanaListaLocal.map { it.id }.toSet()
