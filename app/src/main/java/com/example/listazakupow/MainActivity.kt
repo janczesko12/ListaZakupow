@@ -101,10 +101,7 @@ private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
 private const val UPDATE_CHECK_INTERVAL = 24L * 60L * 60L * 1000L
 
 private val APP_CHANGELOG = listOf(
-    "Masowe usuwanie produktów — zaznacz kilka pozycji i usuń je jednocześnie.",
-    "Czytelnik gazetek Blix z widokiem wielu stron i pełnym ekranem.",
-    "Dokładniejsze rozpoznawanie produktu po przytrzymaniu — oddzielanie nazw sąsiednich ofert.",
-    "Zaokrąglone logotypy sklepów i poprawki wyglądu."
+    "Masowe skreślanie produktów — zaznacz kilka pozycji i oznacz je jako kupione albo przywróć je na listę."
 )
 private const val CHANNEL_UPDATES = "updates"
 private const val CHANNEL_ACTIVITY = "list_activity"
@@ -356,8 +353,7 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
     var pUsun by remember { mutableStateOf<Produkt?>(null) }; var pEdytuj by remember { mutableStateOf<Produkt?>(null) }; var pSklep by remember { mutableStateOf<Produkt?>(null) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedProductIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var pokazDialogMasowegoUsuwania by remember { mutableStateOf(false) }
-    var masoweUsuwanieTrwa by remember { mutableStateOf(false) }
+    var masoweSkreslanieTrwa by remember { mutableStateOf(false) }
     var wybranaZakladka by remember { mutableIntStateOf(0) }
     var wybranySklep by remember { mutableStateOf<String?>(null) }
     var wybranaKategoria by remember { mutableStateOf("wszystkie") }
@@ -929,12 +925,32 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                                             onDismissRequest = { selectionMenuExpanded = false }
                                         ) {
                                             DropdownMenuItem(
-                                                text = { Text("Usuń zaznaczone (${selectedProductIds.size})") },
-                                                leadingIcon = { Text("🗑️") },
-                                                enabled = !masoweUsuwanieTrwa,
+                                                text = {
+                                                    val selected = posortowanaListaLocal.filter { it.id in selectedProductIds }
+                                                    val restore = selected.isNotEmpty() && selected.all { it.kupione }
+                                                    Text("${if (restore) "Przywróć" else "Skreśl"} zaznaczone (${selectedProductIds.size})")
+                                                },
+                                                leadingIcon = {
+                                                    val selected = posortowanaListaLocal.filter { it.id in selectedProductIds }
+                                                    val restore = selected.isNotEmpty() && selected.all { it.kupione }
+                                                    Text(if (restore) "↩️" else "✓")
+                                                },
+                                                enabled = !masoweSkreslanieTrwa,
                                                 onClick = {
                                                     selectionMenuExpanded = false
-                                                    pokazDialogMasowegoUsuwania = true
+                                                    val selected = posortowanaListaLocal.filter { it.id in selectedProductIds }
+                                                    val markBought = selected.isNotEmpty() && !selected.all { it.kupione }
+                                                    val ids = selected.map { it.id }
+                                                    if (ids.isNotEmpty() && !masoweSkreslanieTrwa) {
+                                                        masoweSkreslanieTrwa = true
+                                                        setProductsBoughtInBatches(ids, markBought, onSuccess = {
+                                                            masoweSkreslanieTrwa = false
+                                                            Toast.makeText(ctx, if (markBought) "Skreślono ${ids.size} produktów" else "Przywrócono ${ids.size} produktów", Toast.LENGTH_SHORT).show()
+                                                        }, onFailure = { error ->
+                                                            masoweSkreslanieTrwa = false
+                                                            Toast.makeText(ctx, "Nie udało się zmienić produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
+                                                        })
+                                                    }
                                                 }
                                             )
                                             DropdownMenuItem(
@@ -1065,35 +1081,6 @@ fun LoginScreen(modifier: Modifier, onThemeChanged: (String) -> Unit, onHapticsC
                 confirmButton = { TextButton(onClick = { db.collection("shoppingLists").document(p.id).delete(); pUsun = null }) { Text("USUŃ", color = Color.Red) } },
                 dismissButton = { TextButton(onClick = { pUsun = null }) { Text("ANULUJ") } })
         }
-        if (pokazDialogMasowegoUsuwania) {
-            AlertDialog(
-                onDismissRequest = { if (!masoweUsuwanieTrwa) pokazDialogMasowegoUsuwania = false },
-                title = { Text("Usuń zaznaczone produkty") },
-                text = { Text("Czy na pewno usunąć ${selectedProductIds.size} zaznaczonych produktów? Tej operacji nie można cofnąć.") },
-                confirmButton = {
-                    TextButton(enabled = !masoweUsuwanieTrwa, onClick = {
-                        val ids = selectedProductIds.toList()
-                        if (ids.isNotEmpty()) {
-                            masoweUsuwanieTrwa = true
-                            deleteProductsInBatches(ids, onSuccess = {
-                                masoweUsuwanieTrwa = false
-                                pokazDialogMasowegoUsuwania = false
-                                selectedProductIds = emptySet()
-                                selectionMode = false
-                                Toast.makeText(ctx, "Usunięto ${ids.size} produktów", Toast.LENGTH_SHORT).show()
-                            }, onFailure = { error ->
-                                masoweUsuwanieTrwa = false
-                                Toast.makeText(ctx, "Nie udało się usunąć produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
-                            })
-                        }
-                    }) { Text(if (masoweUsuwanieTrwa) "USUWANIE…" else "USUŃ", color = Color.Red) }
-                },
-                dismissButton = {
-                    TextButton(enabled = !masoweUsuwanieTrwa, onClick = { pokazDialogMasowegoUsuwania = false }) { Text("ANULUJ") }
-                }
-            )
-        }
-
         if (pokazWspoldzielenie) UdostepnijListeDialog(auth.currentUser?.uid ?: "", imie, { pokazWspoldzielenie = false }, { pokazWspoldzielenie = false })
         if (pokazZaproszenie) PotwierdzZaproszenieDialog(
             inviteId,
@@ -1250,8 +1237,7 @@ fun ListaSklepuScreen(id: String, s: Sklep?, lista: List<Produkt>, imie: String,
     val prods = lista.filter { it.kategoria == id }
     var selectionMode by remember(id) { mutableStateOf(false) }
     var selectedIds by remember(id) { mutableStateOf<Set<String>>(emptySet()) }
-    var showBulkDeleteDialog by remember(id) { mutableStateOf(false) }
-    var bulkDeleteRunning by remember(id) { mutableStateOf(false) }
+    var bulkMarkRunning by remember(id) { mutableStateOf(false) }
     LaunchedEffect(prods.map { it.id }) {
         selectedIds = selectedIds.intersect(prods.map { it.id }.toSet())
         if (selectedIds.isEmpty()) selectionMode = false
@@ -1284,10 +1270,33 @@ fun ListaSklepuScreen(id: String, s: Sklep?, lista: List<Produkt>, imie: String,
                     }
                     DropdownMenu(expanded = selectionMenuExpanded, onDismissRequest = { selectionMenuExpanded = false }) {
                         DropdownMenuItem(
-                            text = { Text("Usuń zaznaczone (${selectedIds.size})") },
-                            leadingIcon = { Text("🗑️") },
-                            enabled = !bulkDeleteRunning,
-                            onClick = { selectionMenuExpanded = false; showBulkDeleteDialog = true }
+                            text = {
+                                val selected = prods.filter { it.id in selectedIds }
+                                val restore = selected.isNotEmpty() && selected.all { it.kupione }
+                                Text("${if (restore) "Przywróć" else "Skreśl"} zaznaczone (${selectedIds.size})")
+                            },
+                            leadingIcon = {
+                                val selected = prods.filter { it.id in selectedIds }
+                                val restore = selected.isNotEmpty() && selected.all { it.kupione }
+                                Text(if (restore) "↩️" else "✓")
+                            },
+                            enabled = !bulkMarkRunning,
+                            onClick = {
+                                selectionMenuExpanded = false
+                                val selected = prods.filter { it.id in selectedIds }
+                                val markBought = selected.isNotEmpty() && !selected.all { it.kupione }
+                                val ids = selected.map { it.id }
+                                if (ids.isNotEmpty() && !bulkMarkRunning) {
+                                    bulkMarkRunning = true
+                                    setProductsBoughtInBatches(ids, markBought, onSuccess = {
+                                        bulkMarkRunning = false
+                                        Toast.makeText(ctx, if (markBought) "Skreślono ${ids.size} produktów" else "Przywrócono ${ids.size} produktów", Toast.LENGTH_SHORT).show()
+                                    }, onFailure = { error ->
+                                        bulkMarkRunning = false
+                                        Toast.makeText(ctx, "Nie udało się zmienić produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
+                                    })
+                                }
+                            }
                         )
                         DropdownMenuItem(
                             text = { Text("Zaznacz wszystkie") },
@@ -1327,34 +1336,7 @@ fun ListaSklepuScreen(id: String, s: Sklep?, lista: List<Produkt>, imie: String,
             }
         }
     }
-    if (showBulkDeleteDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!bulkDeleteRunning) showBulkDeleteDialog = false },
-            title = { Text("Usuń zaznaczone produkty") },
-            text = { Text("Czy na pewno usunąć ${selectedIds.size} zaznaczonych produktów? Tej operacji nie można cofnąć.") },
-            confirmButton = {
-                TextButton(enabled = !bulkDeleteRunning, onClick = {
-                    val ids = selectedIds.toList()
-                    if (ids.isNotEmpty()) {
-                        bulkDeleteRunning = true
-                        deleteProductsInBatches(ids, onSuccess = {
-                            bulkDeleteRunning = false
-                            showBulkDeleteDialog = false
-                            selectedIds = emptySet()
-                            selectionMode = false
-                            Toast.makeText(ctx, "Usunięto ${ids.size} produktów", Toast.LENGTH_SHORT).show()
-                        }, onFailure = { error ->
-                            bulkDeleteRunning = false
-                            Toast.makeText(ctx, "Nie udało się usunąć produktów: ${error.localizedMessage ?: "błąd Firebase"}", Toast.LENGTH_LONG).show()
-                        })
-                    }
-                }) { Text(if (bulkDeleteRunning) "USUWANIE…" else "USUŃ", color = Color.Red) }
-            },
-            dismissButton = {
-                TextButton(enabled = !bulkDeleteRunning, onClick = { showBulkDeleteDialog = false }) { Text("ANULUJ") }
-            }
-        )
-    }
+
 }
 
 @Composable
@@ -1906,8 +1888,9 @@ fun zapiszNowaKolejnosc(prods: List<Produkt>) {
     prods.forEachIndexed { i, p -> db.collection("shoppingLists").document(p.id).update("kolejnosc", i.toLong()) }
 }
 
-private fun deleteProductsInBatches(
+private fun setProductsBoughtInBatches(
     productIds: List<String>,
+    bought: Boolean,
     onSuccess: () -> Unit,
     onFailure: (Exception) -> Unit
 ) {
@@ -1917,10 +1900,14 @@ private fun deleteProductsInBatches(
         return
     }
     val db = FirebaseFirestore.getInstance()
+    val boughtAt = if (bought) System.currentTimeMillis() else 0L
     fun commitChunk(index: Int) {
         val batch = db.batch()
         chunks[index].forEach { id ->
-            batch.delete(db.collection("shoppingLists").document(id))
+            batch.update(
+                db.collection("shoppingLists").document(id),
+                mapOf("kupione" to bought, "kupioneOd" to boughtAt)
+            )
         }
         batch.commit()
             .addOnSuccessListener {
